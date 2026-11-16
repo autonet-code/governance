@@ -32,7 +32,8 @@ module.exports = {
       accounts: process.env.GANACHE_MNEMONIC ? { mnemonic: process.env.GANACHE_MNEMONIC } : [],  // local Ganache only
     },
     sepolia: {
-      url: `https://sepolia.infura.io/v3/${INFURA_API_KEY}`,
+      // SEPOLIA_RPC for a deploy: publicnode load-balances, and a lagging node can report a stale nonce
+      url: process.env.SEPOLIA_RPC || (INFURA_API_KEY && INFURA_API_KEY !== "dummy" ? `https://sepolia.infura.io/v3/${INFURA_API_KEY}` : "https://ethereum-sepolia-rpc.publicnode.com"),
       chainId: 11155111,
       accounts: [`0x${SEPOLIA_PRIVATE_KEY}`],
     },
