@@ -1,4 +1,5 @@
-// Deploy the jurisdiction suite to Etherlink Shadownet (ets, chainId 127823) or a local node (31337):
+// Deploy the jurisdiction suite to Etherlink Shadownet (ets, chainId 127823), Base Sepolia (baseSepolia,
+// 84532) or a local node (31337):
 // JurisdictionFactory and its sub-factories, the project implementations, the module catalog and
 // processor, and the module setups (economy, content_court, autonet) with version 1.1 of each
 // published in the catalog (docs/modules.md). Everything is fresh; sequential nonces from one key.
@@ -9,11 +10,12 @@
 //   moduleProcessor      builds attach/detach proposals
 //   nativeProject, erc20Project   project implementations (the economy setup also holds them)
 //
-// Writes deployments/<etherlink-shadownet|localhost>-jurisdiction.json, and merges the addresses into
+// Writes deployments/<etherlink-shadownet|base-sepolia|localhost>-jurisdiction.json, and merges the addresses into
 // the werule indexer's network file deployments/networks/<Name>.json (scripts/lib/network-file.js),
-// with fromBlock = the block this deploy started at, and publishes that file to R2 (Shadownet only; see
-// scripts/lib/network-file.js for the keys).
+// with fromBlock = the block this deploy started at, and publishes that file to R2 (real networks only;
+// see scripts/lib/network-file.js for the keys).
 //   npx hardhat run scripts/deploy-jurisdiction-suite.js --network ets
+//   npx hardhat run scripts/deploy-jurisdiction-suite.js --network baseSepolia
 // CURATOR (optional): address that maintains the catalog and repos; default the deployer.
 const hre = require("hardhat");
 const { ethers } = hre;
@@ -25,9 +27,11 @@ const { writeNetworkFile, publishNetworkFile } = require("./lib/network-file");
 async function main() {
   const [deployer] = await ethers.getSigners();
   const net = await ethers.provider.getNetwork();
+  const NAMES = { 127823: "Etherlink-Shadownet", 84532: "Base-Sepolia", 31337: "localhost" };
   const local = net.chainId === 31337n;
-  if (net.chainId !== 127823n && !local) {
-    throw new Error(`Wrong network: expected chainId 127823 (shadownet) or 31337, got ${net.chainId}`);
+  const netName = NAMES[Number(net.chainId)];
+  if (!netName) {
+    throw new Error(`Wrong network: expected chainId 127823 (shadownet), 84532 (base sepolia) or 31337, got ${net.chainId}`);
   }
   console.log(`Jurisdiction suite on chain ${net.chainId}, deployer ${deployer.address}`);
   console.log(`Balance: ${ethers.formatEther(await ethers.provider.getBalance(deployer.address))}\n`);
@@ -36,7 +40,7 @@ async function main() {
   const s = await deployJurisdictionSuite(ethers, deployer, { log: console.log, curator: process.env.CURATOR || undefined });
   const addr = (c) => c.getAddress();
   const out = {
-    network: local ? "localhost" : "Etherlink-Shadownet",
+    network: netName,
     chainId: Number(net.chainId),
     deployer: deployer.address,
     timestamp: new Date().toISOString(),
@@ -58,7 +62,7 @@ async function main() {
     out.modules[name] = { setup: await addr(s.setups[name]), repo: await addr(s.repos[name]), version: "1.1" };
   }
 
-  const file = path.join(__dirname, "..", "deployments", `${local ? "localhost" : "etherlink-shadownet"}-jurisdiction.json`);
+  const file = path.join(__dirname, "..", "deployments", `${netName.toLowerCase()}-jurisdiction.json`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(out, null, 2));
   console.log("\nFirestore fields:");

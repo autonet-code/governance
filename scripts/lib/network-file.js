@@ -19,6 +19,8 @@ const CHAINS = {
     31337: { name: "Localhost", nativeCurrency: "ETH", symbol: "ETH", blockExplorer: "" },
     127823: { name: "Etherlink-Shadownet", rpc: "https://node.shadownet.etherlink.com",
               nativeCurrency: "XTZ", symbol: "XTZ", blockExplorer: "https://shadownet.explorer.etherlink.com" },
+    84532: { name: "Base-Sepolia", rpc: "https://base-sepolia-rpc.publicnode.com",
+             nativeCurrency: "ETH", symbol: "ETH", blockExplorer: "https://sepolia.basescan.org" },
     11155111: { name: "Sepolia", rpc: "https://ethereum-sepolia-rpc.publicnode.com",
                 nativeCurrency: "ETH", symbol: "ETH", blockExplorer: "https://sepolia.etherscan.io" },
     1: { name: "Ethereum", rpc: "https://ethereum-rpc.publicnode.com",
