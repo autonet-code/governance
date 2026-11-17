@@ -12,7 +12,7 @@ describe("JurisdictionFactory", function () {
     });
 
     async function expectHandedOver(core) {
-        const timelock = await ethers.getContractAt("TimelockController", core.timelock);
+        const timelock = await ethers.getContractAt("JurisdictionTimelock", core.timelock);
         expect(await (await ethers.getContractAt("Registry", core.registry)).owner()).to.equal(core.timelock);
         expect(await (await ethers.getContractAt("Registry", core.registry)).jurisdictionAddress()).to.equal(core.token);
         expect(await (await ethers.getContractAt("RepToken", core.token)).admin()).to.equal(core.timelock);

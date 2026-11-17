@@ -26,10 +26,7 @@ describe("Standard DAO Governance", function () {
         registry = await ethers.getContractAt("Registry", registryAddress);
 
         const timelockAddress = await dao.timelock();
-        timelock = await ethers.getContractAt(
-            "@openzeppelin/contracts/governance/TimelockController.sol:TimelockController",
-            timelockAddress
-        );
+        timelock = await ethers.getContractAt("JurisdictionTimelock", timelockAddress);
     });
 
     describe("Token & Delegation", function () {

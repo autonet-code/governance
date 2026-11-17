@@ -29,7 +29,7 @@ describe("Security", function () {
                 .to.be.revertedWithCustomError(f, "WrongCore");
 
             await f.connect(victim).finalize(c, [], [], []);
-            const tl = await ethers.getContractAt("TimelockController", c.timelock);
+            const tl = await ethers.getContractAt("JurisdictionTimelock", c.timelock);
             expect(await tl.hasRole(await tl.PROPOSER_ROLE(), c.governor)).to.be.true;
             expect(await tl.hasRole(await tl.PROPOSER_ROLE(), rogue.governor)).to.be.false;
         });

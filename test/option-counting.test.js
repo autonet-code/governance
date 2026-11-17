@@ -57,7 +57,7 @@ describe("Option counting", function () {
 
     it("the launcher may approve a source only until the governor becomes the timelock's proposer", async function () {
         const [launcher, other] = await ethers.getSigners();
-        const timelock = await (await ethers.getContractFactory("TimelockController")).deploy(0, [], [], launcher.address);
+        const timelock = await deployClone("JurisdictionTimelock", 0, [], [], launcher.address);
         const registry = await deployClone("Registry", await timelock.getAddress(), launcher.address);
         const token = await deployClone("RepToken", 
             "Rep", "REP", await registry.getAddress(), await timelock.getAddress(), [], []);

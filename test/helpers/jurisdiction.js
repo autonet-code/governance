@@ -94,7 +94,7 @@ async function createJurisdiction(from, o = {}) {
         dao: await ethers.getContractAt("HomebaseDAO", c.governor),
         rep: await ethers.getContractAt("RepToken", c.token),
         registry: await ethers.getContractAt("Registry", c.registry),
-        timelock: await ethers.getContractAt("TimelockController", c.timelock),
+        timelock: await ethers.getContractAt("JurisdictionTimelock", c.timelock),
         economy: installs.economy && await ethers.getContractAt("Economy", installs.economy.module),
         economyClaim: installs.economy && await ethers.getContractAt("EconomyRepClaim", installs.economy.prepared.helpers[0]),
     };
