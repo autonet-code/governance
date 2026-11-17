@@ -236,14 +236,15 @@ describe("ToolBond", function () {
             }
         });
 
-        it("what's left goes back to the author with the bond", async function () {
+        it("what's left goes to the treasury when the author withdraws, never to the author", async function () {
             await bond.connect(outsider).addBounty(DIGEST, ATN(7));
             await bond.connect(author).requestUnbond(DIGEST);
             await time.increase(PARAMS.unbondDelay + 1);
-            const before = await substrate.balanceOf(author.address);
+            const [before, treasuryBefore] = [await substrate.balanceOf(author.address), await substrate.balanceOf(treasury)];
             await expect(bond.connect(author).withdraw(DIGEST))
                 .to.emit(bond, "Unbonded").withArgs(DIGEST, author.address, MIN_STAKE, ATN(7));
-            expect(await substrate.balanceOf(author.address) - before).to.equal(MIN_STAKE + ATN(7));
+            expect(await substrate.balanceOf(author.address) - before).to.equal(MIN_STAKE);
+            expect(await substrate.balanceOf(treasury) - treasuryBefore).to.equal(ATN(7));
         });
     });
 

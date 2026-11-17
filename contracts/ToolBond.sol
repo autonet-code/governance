@@ -414,8 +414,8 @@ contract ToolBond is Initializable {
     }
 
     /// @notice Stop vouching for a tool. It stops counting as bonded at once, but stays reviewable: the
-    ///         stake and the unclaimed bounty leave only after unbondDelay, once every round on the tool
-    ///         is finalized and no malware verdict is open.
+    ///         stake leaves (to the author) and the unspent bounty (to the treasury) only after
+    ///         unbondDelay, once every round on the tool is finalized and no malware verdict is open.
     function requestUnbond(bytes32 digest) external {
         Bond storage b = bonds[digest];
         if (msg.sender != b.author) revert NotAuthor();
@@ -440,14 +440,17 @@ contract ToolBond is Initializable {
         b.stake = 0;
         b.bounty = 0;
         b.unbondRequestedAt = 0;
-        if (amount + bounty > 0) substrate.transfer(msg.sender, amount + bounty);
+        if (amount > 0) substrate.transfer(msg.sender, amount);
+        // Others paid it for reviews: what no round spent goes to the treasury, never the author (who
+        // could otherwise unbond to take it back, or after a malware verdict keep it)
+        if (bounty > 0) substrate.transfer(address(registry), bounty);
         emit Unbonded(digest, msg.sender, amount, bounty);
     }
 
     // ── Bounty ───────────────────────────────────────────────────────────────
 
     /// @notice Add ATN to a bonded tool's bounty (approve this contract first). Anyone can. Rounds pay
-    ///         out of it as they finalize; what's left goes back to the author with the bond.
+    ///         out of it as they finalize; what's left when the author withdraws goes to the treasury.
     function addBounty(bytes32 digest, uint256 amount) external {
         if (amount == 0) revert ZeroAmount();
         // Only behind a live stake: a tool that is unbonding or below the minimum gets no reviews to pay,
