@@ -95,7 +95,7 @@ It applies when the user claims, like the parity, so a change also reaches REP e
 
 ### `benefits.claim.gracePeriod`
 
-Seconds after the next reward epoch starts before `Registry.reclaimEarmarkedFunds(epochId, token)` can release an epoch's unclaimed budget. Read when each epoch starts and fixed for that epoch (`Registry.rewardGrace(purpose)`), never below 30 days (`MIN_REWARD_GRACE`): unset or shorter means 30 days, and a later edit applies only to later epochs.
+Seconds after the next reward epoch starts before `Registry.reclaimEarmarkedFunds(epochId, token)` can release an epoch's unclaimed budget. Read when each epoch starts and fixed for that epoch (`Registry.rewardGrace(purpose)`), between 30 days (`MIN_REWARD_GRACE`) and 365 days (`MAX_REWARD_GRACE`): unset or shorter means 30 days, longer means 365, and a later edit applies only to later epochs.
 
 ### Treasury inflows from the economy
 

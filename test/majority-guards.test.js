@@ -75,6 +75,21 @@ describe("Majority guards", function () {
         expect(await j.rep.hasClaimedReward(epoch, b.address)).to.equal(true);
     });
 
+    it("a reward epoch's claim window is capped at 365 days, so a huge setting can't reserve its budget for good", async function () {
+        const j = await dao();
+        await a.sendTransaction({ to: j.core.registry, value: E(10) });
+        const rep = j.rep.interface, r = j.registry.interface;
+        await run(j, [[j.core.registry, j.core.token], [0n, 0n],
+            [r.encodeFunctionData("editRegistry", ["benefits.claim.gracePeriod", (2n ** 255n).toString()]),
+             rep.encodeFunctionData("startPassiveEpoch", [E(9), NATIVE])]]);
+        const epoch = await j.rep.currentRewardEpoch();
+        expect(await j.registry.rewardGrace(await j.rep.rewardPurpose(epoch, NATIVE))).to.equal(365n * 86400n);
+        await run(j, [[j.core.token], [0n], [rep.encodeFunctionData("startPassiveEpoch", [1n, NATIVE])]]);
+        await time.increase(365 * 86400 + 1);
+        await run(j, [[j.core.registry], [0n], [r.encodeFunctionData("reclaimEarmarkedFunds", [epoch, NATIVE])]]);
+        expect(await j.registry.earmarkedFunds(await j.rep.rewardPurpose(epoch, NATIVE))).to.equal(0n);
+    });
+
     it("the spend window can't be set long enough to overflow the meter", async function () {
         const j = await dao();
         const r = j.registry.interface;

@@ -209,7 +209,7 @@ Nothing on chain stops a member from delegating to their own second wallet and e
 
 **Claiming.** `claimReward(epochId)` marks `hasClaimedReward[epochId][caller]`, then calls `Registry.disburseEarmarked`, which pays ERC20 or native currency. Zero rewards revert.
 
-**Unclaimed funds.** Each epoch's claim window is fixed when the epoch starts: `benefits.claim.gracePeriod` at that moment, never less than 30 days (`Registry.MIN_REWARD_GRACE`), so no later vote can cut it short. After the next epoch has started and that window has passed since that start, the Timelock can call `Registry.reclaimEarmarkedFunds(epochId, paymentToken)` to release the remaining reservation back to the free treasury balance. The money never leaves the Registry; only the earmark is lifted.
+**Unclaimed funds.** Each epoch's claim window is fixed when the epoch starts: `benefits.claim.gracePeriod` at that moment, kept between 30 days (`Registry.MIN_REWARD_GRACE`, so no later vote can cut it short) and 365 days (`MAX_REWARD_GRACE`, so a huge value can't reserve the unclaimed budget for good). After the next epoch has started and that window has passed since that start, the Timelock can call `Registry.reclaimEarmarkedFunds(epochId, paymentToken)` to release the remaining reservation back to the free treasury balance. The money never leaves the Registry; only the earmark is lifted.
 
 `getRewardEpochStart(epochId)` is the only `IJurisdictionData` function and is what the Registry uses for that grace-period check.
 

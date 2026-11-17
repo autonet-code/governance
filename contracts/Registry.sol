@@ -31,10 +31,12 @@ contract Registry is IERC721Receiver, ReentrancyGuard, Initializable {
     mapping(address => uint256) public totalEarmarked;
     // Purposes earmarked by the jurisdiction (reward epochs); see withdrawEarmarkedFunds.
     mapping(bytes32 => bool) public rewardEarmark;
-    /// A reward epoch's claim grace period, fixed when it starts: benefits.claim.gracePeriod then, and
-    /// never less than MIN_REWARD_GRACE, so no later vote can shorten the window members were promised
+    /// A reward epoch's claim grace period, fixed when it starts: benefits.claim.gracePeriod then, kept
+    /// between MIN_REWARD_GRACE (no later vote can shorten the window members were promised) and
+    /// MAX_REWARD_GRACE (a huge value, by vote or typo, can't keep the unclaimed budget reserved for good)
     mapping(bytes32 => uint256) public rewardGrace;
     uint256 public constant MIN_REWARD_GRACE = 30 days;
+    uint256 public constant MAX_REWARD_GRACE = 365 days;
     /// The spend guard's window can't be set so long that windowStart + windowDuration overflows
     uint256 public constant MAX_WINDOW_DURATION = 365 days;
 
@@ -321,7 +323,8 @@ contract Registry is IERC721Receiver, ReentrancyGuard, Initializable {
         if (msg.sender == jurisdictionAddress && !rewardEarmark[purpose]) {
             rewardEarmark[purpose] = true;
             (bool ok, uint256 grace) = Strings.tryParseUint(getRegistryValue("benefits.claim.gracePeriod"));
-            rewardGrace[purpose] = ok && grace > MIN_REWARD_GRACE ? grace : MIN_REWARD_GRACE;
+            if (!ok || grace < MIN_REWARD_GRACE) grace = MIN_REWARD_GRACE;
+            rewardGrace[purpose] = grace > MAX_REWARD_GRACE ? MAX_REWARD_GRACE : grace;
         }
         earmarkedFunds[purpose] += amount;
         totalEarmarked[tokenAddress] += amount;
