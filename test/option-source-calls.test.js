@@ -58,10 +58,25 @@ describe("Calls on an option source other than its election", function () {
         expect(await j.dao.state(id)).to.equal(DEFEATED);
     });
 
-    it("the election call itself is an ordinary election, not protected", async function () {
+    it("the election call is proposed by its source alone, which needs no REP, and runs as an unprotected election", async function () {
         const { j, election, source } = await setup([REP(600), REP(400)]);
-        const id = await propose(j, election.interface.encodeFunctionData("anchorWinner", [1, 0]), source, "Anchor epoch 1");
+        const call = [[source], [0n], [election.interface.encodeFunctionData("anchorWinner", [1, 0])], "Anchor epoch 1"];
+        await expect(j.dao.connect(a).propose(...call)).to.be.revertedWithCustomError(j.dao, "GovernorRestrictedProposer");
+        await ethers.provider.send("hardhat_impersonateAccount", [source]);
+        await ethers.provider.send("hardhat_setBalance", [source, "0x56BC75E2D63100000"]);
+        const rc = await (await j.dao.connect(await ethers.getSigner(source)).propose(...call)).wait();
+        const id = rc.logs.map((l) => { try { return j.dao.interface.parseLog(l); } catch { return null; } })
+            .find((e) => e && e.name === "ProposalCreated").args.proposalId;
+        expect(await j.rep.getVotes(source)).to.equal(0n);
         expect(await j.dao.optionSourceOf(id)).to.equal(source);
         expect(await j.dao.proposalSupermajority(id)).to.equal(0n);
+    });
+    it("a member can't propose an epoch's election, so can't cancel it or run it ahead of its time", async function () {
+        const { j, election, source } = await setup([REP(600), REP(400)]);
+        for (const [epoch, attempt] of [[1, 0], [5, 0], [1, 3]]) {
+            const call = [[source], [0n], [await election.callOf(epoch, attempt)], await election.descriptionOf(epoch, attempt)];
+            await expect(j.dao.connect(b).propose(...call)).to.be.revertedWithCustomError(j.dao, "GovernorRestrictedProposer");
+            expect(await j.dao.proposalSnapshot(await election.proposalIdOf(epoch, attempt))).to.equal(0n);
+        }
     });
 });

@@ -20,8 +20,8 @@ import "./IOptionSource.sol";
 /// settle a proposal in one block, and only the timelock delay remains.
 ///
 /// Options mode: a proposal whose only action is a governance-approved option source's election call
-/// (IOptionSource.isElectionCall) is a single-choice election; any other call on a source is counted
-/// For/Against/Abstain. In an election `support` is the option index, each account votes once, quorum counts
+/// (IOptionSource.isElectionCall) is a single-choice election, and only the source may propose it (with
+/// no REP); any other call on a source is counted For/Against/Abstain. In an election `support` is the option index, each account votes once, quorum counts
 /// all votes cast, and the option with the most votes wins (a tie goes to the lowest optionHash).
 /// proposalVotes reports the leading option's tally as For, so it passes early only once the
 /// leader alone holds the super quorum, which no other option can then catch.
@@ -200,6 +200,19 @@ contract HomebaseDAO is Initializable, GovernorUpgradeable, GovernorSettingsUpgr
         decided = s == ProposalState.Succeeded || s == ProposalState.Queued || s == ProposalState.Executed;
     }
 
+    /// An election is proposed by its source alone, which needs no REP: the proposer is the only one who
+    /// may cancel a Pending proposal, and an election's id is fixed by its call and description, so a
+    /// member who could propose one could cancel it (or run it ahead of its time) and kill that id for good
+    function propose(address[] memory targets, uint256[] memory values, bytes[] memory calldatas, string memory description)
+        public
+        override
+        returns (uint256)
+    {
+        if (!_isElection(targets, calldatas)) return super.propose(targets, values, calldatas, description);
+        if (_msgSender() != targets[0]) revert GovernorRestrictedProposer(_msgSender());
+        return _propose(targets, values, calldatas, description, _msgSender());
+    }
+
     function _propose(address[] memory targets, uint256[] memory values, bytes[] memory calldatas, string memory description, address proposer)
         internal
         override
@@ -209,9 +222,14 @@ contract HomebaseDAO is Initializable, GovernorUpgradeable, GovernorSettingsUpgr
         if (_isProtected(targets, calldatas)) {
             _supermajorityOf[proposalId] = supermajorityBps;
             emit ProposalSupermajority(proposalId, supermajorityBps);
-        } else if (targets.length == 1 && optionSources[targets[0]] && _isElectionCall(targets[0], calldatas[0])) {
+        } else if (_isElection(targets, calldatas)) {
             _sourceOf[proposalId] = targets[0];
         }
+    }
+
+    /// One action: an approved source's election call
+    function _isElection(address[] memory targets, bytes[] memory calldatas) private view returns (bool) {
+        return targets.length == 1 && calldatas.length == 1 && optionSources[targets[0]] && _isElectionCall(targets[0], calldatas[0]);
     }
 
     /// The source's own answer; a source that can't give one runs no elections

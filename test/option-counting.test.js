@@ -43,7 +43,9 @@ describe("Option counting", function () {
         await source.setGovernor(await j.dao.getAddress());
         if (allow) await pass(j.dao, [[await j.dao.getAddress()], [0n], [j.dao.interface.encodeFunctionData("setOptionSource", [await source.getAddress(), true])]], "Allow source");
         const call = [[await source.getAddress()], [0n], [source.interface.encodeFunctionData("settle")]];
-        const id = idOf(j.dao, await (await j.dao.connect(a).propose(...call, "Elect")).wait());
+        // An approved source proposes its own elections; otherwise the call is an ordinary proposal
+        const id = idOf(j.dao, await (await (allow ? source.proposeElection(await j.dao.getAddress(), "Elect")
+            : j.dao.connect(a).propose(...call, "Elect"))).wait());
         await source.setOptions(id, [H("x"), H("y"), H("z")]);
         await time.increase(1);
         return { ...j, gov: j.dao, source, call, id };
