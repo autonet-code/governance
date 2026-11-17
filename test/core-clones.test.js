@@ -1,6 +1,8 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
-const { suite, coreParams, createJurisdiction, REP } = require("./helpers/jurisdiction");
+const { suite, coreParams, createJurisdiction, govern, REP } = require("./helpers/jurisdiction");
+const { autonet } = require("./helpers/autonet");
+const { AUTONET_IMPLS } = require("../scripts/lib/modules");
 
 // Every DAO's timelock, Registry, token and governor are clones (EIP-1167) of implementations deployed
 // once with the suite, initialized by the JurisdictionFactory in the transaction that creates them.
@@ -130,6 +132,62 @@ describe("Core clones", function () {
         expect(await clones[3][0].timelock()).to.equal(j.core.timelock);
         expect(await clones[4][0].registryAddress()).to.equal(j.core.registry);
         expect(await clones[5][0].repToken()).to.equal(j.core.token);
+    });
+
+    describe("Autonet: the Substrate is an upgradeable proxy, the rest are clones", function () {
+        const IMPL_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc"; // ERC-1967
+        const implOf = async (addr) => ethers.getAddress("0x" + (await ethers.provider.getStorage(addr, IMPL_SLOT)).slice(-40));
+        const sub = (addr, signer = ethers.provider) => new ethers.Contract(addr, require("./fixtures/autonet/Substrate.json").abi, signer);
+        let j, d, setup;
+
+        before(async function () {
+            j = await createJurisdiction(m1, { members: [m1.address], amounts: [REP(10)], votingPeriod: 60, modules: ["autonet"] });
+            await j.rep.connect(m1).delegate(m1.address);
+            setup = s.setups.autonet;
+            d = await setup.deploymentOf(j.installs.autonet.id);
+        });
+
+        it("the Substrate proxies to the suite's implementation, set up for this jurisdiction", async function () {
+            expect(await implOf(d.substrate)).to.equal(await setup.substrateImpl());
+            const substrate = sub(d.substrate);
+            expect(await substrate.governor()).to.equal(j.core.timelock);
+            expect(await substrate.treasury()).to.equal(j.core.registry);
+            expect(await substrate.vaultMinter()).to.equal(d.vault);
+            expect(await substrate.anchorer()).to.equal(d.anchorElection);
+            expect(await substrate.name()).to.equal(`${await j.dao.name()} ATN`);
+        });
+
+        it("no implementation can be initialized, nor any of a launch's contracts again", async function () {
+            const a = outsider.address;
+            const init = {
+                Substrate: (c) => c.initialize(a, a, a, a, ethers.ZeroHash, "X", "X", 50, 0),
+                AnchorElection: (c) => c.initialize(a, a, a),
+                ServiceRegistry: (c) => c.initialize(a),
+                PaymentChannel: (c) => c.initialize(a, 1),
+            };
+            const at = (name, addr) => new ethers.Contract(addr, require(`./fixtures/autonet/${name}.json`).abi, outsider);
+            const pairs = [["Substrate", await setup.substrateImpl(), d.substrate],
+                ["AnchorElection", await setup.anchorElectionImpl(), d.anchorElection],
+                ["ServiceRegistry", await setup.serviceRegistryImpl(), d.serviceRegistry],
+                ["PaymentChannel", await setup.paymentChannelImpl(), d.paymentChannel]];
+            for (const [name, impl, instance] of pairs) {
+                await expect(init[name](at(name, impl)), `${name} implementation`).to.be.reverted;
+                await expect(init[name](at(name, instance)), name).to.be.reverted;
+                if (name !== "Substrate") expect((await ethers.provider.getCode(instance)).length, name).to.equal(2 + 45 * 2);
+            }
+        });
+
+        it("only the timelock upgrades it, by a constitutional proposal, and ATN keeps its address and state", async function () {
+            const next = await (await autonet("Substrate", deployer).deploy(...AUTONET_IMPLS[0][1])).getAddress();
+            await expect(sub(d.substrate, outsider).upgradeToAndCall(next, "0x")).to.be.reverted;
+            const name = await sub(d.substrate).name();
+            const call = [[d.substrate], [0n], [sub(d.substrate).interface.encodeFunctionData("upgradeToAndCall", [next, "0x"])]];
+            const id = await govern(j.dao, m1, call, "Upgrade the Substrate");
+            expect(await j.dao.proposalSupermajority(id)).to.equal(6667n);
+            expect(await implOf(d.substrate)).to.equal(next);
+            expect(await sub(d.substrate).name()).to.equal(name);
+            expect(await sub(d.substrate).governor()).to.equal(j.core.timelock);
+        });
     });
 
     it("an execution delay beyond uint32 is rejected rather than truncated", async function () {

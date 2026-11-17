@@ -5,45 +5,52 @@
 // on-chain as data: URIs, so a version needs no external host.
 const fs = require("fs");
 const path = require("path");
+const { record } = require("./verify");
 
 const ROOT = path.join(__dirname, "..", "..");
 
-// ── Code blobs (AutonetSetup reads creation code from them) ──────────────────────
+// ── Autonet implementations ────────────────────────────────────────────────────
 
-// Autonet contracts come from test/fixtures/autonet (synced by scripts/sync-autonet-artifacts.js).
-// This repo's ToolBond, AutonetVault and AutonetRepClaim are implementations the setup clones.
-const AUTONET_BLOBS = ["Substrate", "ServiceRegistry", "PaymentChannel", "AnchorElection"];
+// Autonet's contracts come from test/fixtures/autonet (synced by scripts/sync-autonet-artifacts.js):
+// each launch's Substrate is an ERC-1967 proxy to the Substrate implementation, and its election,
+// service registry and payment channel are clones. Their constructors still set up the instance they
+// create, which locks it against initialize; these arguments leave that instance inert (no treasury,
+// minter or anchorer it serves). This repo's ToolBond, AutonetVault and AutonetRepClaim lock
+// themselves with no arguments.
+const DEAD = "0x000000000000000000000000000000000000dEaD";
+const AUTONET_IMPLS = [
+    ["Substrate", [DEAD, "0x" + "00".repeat(20), DEAD, "0x" + "00".repeat(20), "0x" + "00".repeat(32), "", "", 50, 0]],
+    ["ServiceRegistry", [DEAD]],
+    ["PaymentChannel", [DEAD, 1]],
+    ["AnchorElection", [DEAD, DEAD, DEAD]],
+];
 
-// Creation code that returns everything after its own 10 bytes as the runtime code, behind a 0x00
-// STOP byte so the blob can't be called
-function blobInitCode(data) {
-    const body = "00" + data.replace(/^0x/, "");
-    const len = body.length / 2;
-    if (len > 0x6000) throw new Error(`code blob too large: ${len} bytes`);
-    return "0x61" + len.toString(16).padStart(4, "0") + "80600a3d393df3" + body;
+function autonetArtifact(name) {
+    return require(path.join(ROOT, "test", "fixtures", "autonet", `${name}.json`));
 }
 
-async function deployBlob(signer, bytecode) {
-    const tx = await signer.sendTransaction({ data: blobInitCode(bytecode) });
-    return (await tx.wait()).contractAddress;
-}
-
-async function deployAutonetSetup(ethers, signer, log = () => {}) {
-    const blobs = [];
-    for (const name of AUTONET_BLOBS) {
-        const a = require(path.join(ROOT, "test", "fixtures", "autonet", `${name}.json`));
-        blobs.push(await deployBlob(signer, a.bytecode));
-        log(`  ${name} code blob: ${blobs[blobs.length - 1]}`);
-    }
+/// `track(name, address, args, source)` hears of every contract deployed; source "autonet" marks one
+/// compiled in the autonet repo (scripts/lib/verify.js verifies it from its synced build input)
+async function deployAutonetSetup(ethers, signer, log = () => {}, track = () => {}) {
     const impls = [];
+    for (const [name, args] of AUTONET_IMPLS) {
+        const a = autonetArtifact(name);
+        const c = await new ethers.ContractFactory(a.abi, a.bytecode, signer).deploy(...args);
+        await c.waitForDeployment();
+        impls.push(await c.getAddress());
+        track(name, impls[impls.length - 1], args, "autonet");
+        log(`  ${name} implementation: ${impls[impls.length - 1]}`);
+    }
     for (const name of ["ToolBond", "AutonetVault", "AutonetRepClaim"]) {
         const c = await (await ethers.getContractFactory(name, signer)).deploy();
         await c.waitForDeployment();
         impls.push(await c.getAddress());
+        track(name, impls[impls.length - 1], []);
         log(`  ${name} implementation: ${impls[impls.length - 1]}`);
     }
-    const setup = await (await ethers.getContractFactory("AutonetSetup", signer)).deploy(...blobs, ...impls);
+    const setup = await (await ethers.getContractFactory("AutonetSetup", signer)).deploy(...impls);
     await setup.waitForDeployment();
+    track("AutonetSetup", await setup.getAddress(), impls);
     return setup;
 }
 
@@ -84,16 +91,19 @@ const MODULES = ["economy", "content_court", "autonet"];
 /// Deploys the core factory, catalog, processor and module setups, and publishes each module's
 /// version 1.1 in the catalog. `curator` maintains the repos and the catalog (default: the signer).
 /// `minCoolingOff` (seconds) is the cooling-off no Economy can go below: 1 day, 1 minute on a local chain.
+/// `s.deployed` lists every contract deployed, with its constructor arguments, for explorer verification.
 async function deployJurisdictionSuite(ethers, signer, { log = () => {}, curator, minCoolingOff } = {}) {
     curator = curator ?? signer.address;
     minCoolingOff = minCoolingOff ?? await defaultMinCoolingOff(ethers);
+    const s = { deployed: [] };
+    const track = (name, address, args, source) => s.deployed.push(record(name, address, args, source));
     const deploy = async (name, ...args) => {
         const c = await (await ethers.getContractFactory(name, signer)).deploy(...args);
         await c.waitForDeployment();
         log(`  ${name}: ${await c.getAddress()}`);
+        track(name, await c.getAddress(), args);
         return c;
     };
-    const s = {};
     // The core's implementations: every DAO's timelock, Registry, token and governor are clones of these
     s.timelockImplementation = await deploy("JurisdictionTimelock");
     s.registryImplementation = await deploy("Registry");
@@ -114,7 +124,7 @@ async function deployJurisdictionSuite(ethers, signer, { log = () => {}, curator
             await (await deploy("EconomyRepClaim")).getAddress(),
             await s.nativeProject.getAddress(), await s.erc20Project.getAddress(), minCoolingOff),
         content_court: await deploy("ContentCourtSetup", await (await deploy("ContentCourt")).getAddress()),
-        autonet: await deployAutonetSetup(ethers, signer, log),
+        autonet: await deployAutonetSetup(ethers, signer, log, track),
     };
     log(`  AutonetSetup: ${await s.setups.autonet.getAddress()}`);
     s.repos = {};
@@ -136,6 +146,6 @@ async function defaultMinCoolingOff(ethers) {
 }
 
 module.exports = {
-    AUTONET_BLOBS, MODULES, blobInitCode, deployBlob, deployAutonetSetup,
+    AUTONET_IMPLS, MODULES, autonetArtifact, deployAutonetSetup,
     metadata, dataUri, paramType, encodeInstallData, deployJurisdictionSuite, defaultMinCoolingOff,
 };

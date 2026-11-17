@@ -43,5 +43,6 @@ scripts/setFirestore*.js
 scripts/testCreate*.js
 scripts/update*.js
 scripts/verify*.js
+!scripts/verify-suite.js
 scripts/deployDebateFactory.js
 scripts/deployTestUSDC.js

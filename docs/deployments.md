@@ -51,7 +51,7 @@ Autonet satellites on Shadownet (vault, REP claim, Substrate) are recorded in ea
 | `localhost` / `hardhat` | 31337 | `http://127.0.0.1:8545` | Local |
 | `ganache` | 1337 | `http://127.0.0.1:7545` | Local |
 
-Block explorer verification (`npx hardhat verify`) is configured for `et`, `ets` and `etm` via Blockscout.
+**Explorer verification.** `deploy-jurisdiction-suite.js` verifies every contract it deploys right after deploying (`scripts/lib/verify.js`): on Etherscan through its V2 API for Ethereum and Base (one key, `ETHERSCAN_API_KEY` in `config.js`), on Blockscout for those and Etherlink, and on Sourcify, none of which need a key. Autonet's implementations are submitted from the compiler input and metadata `scripts/sync-autonet-artifacts.js` copies to `test/fixtures/autonet/build`. A DAO's contracts need nothing: explorers recognize its clones (EIP-1167) and its Substrate's proxy (ERC-1967) and show the implementation's verified source. Failures are reported, not fatal (`VERIFY=0` skips the step); `npx hardhat run scripts/verify-suite.js --network <net>` retries from the deployments file, skipping what is already verified.
 
 ## Prerequisites
 

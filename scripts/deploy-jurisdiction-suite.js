@@ -18,12 +18,15 @@
 //   npx hardhat run scripts/deploy-jurisdiction-suite.js --network baseSepolia
 //   npx hardhat run scripts/deploy-jurisdiction-suite.js --network sepolia
 // CURATOR (optional): address that maintains the catalog and repos; default the deployer.
+// Then verifies every contract on the chain's explorers (scripts/lib/verify.js; VERIFY=0 skips it,
+// and scripts/verify-suite.js retries from the deployments file).
 const hre = require("hardhat");
 const { ethers } = hre;
 const fs = require("fs");
 const path = require("path");
 const { deployJurisdictionSuite, MODULES } = require("./lib/modules");
 const { writeNetworkFile, publishNetworkFile } = require("./lib/network-file");
+const { verifyAll } = require("./lib/verify");
 
 async function main() {
   const [deployer] = await ethers.getSigners();
@@ -59,6 +62,8 @@ async function main() {
       governorImplementation: await addr(s.governorImplementation),
     },
     modules: {},
+    // Every contract deployed, with its constructor arguments (scripts/verify-suite.js)
+    contracts: s.deployed,
   };
   for (const name of MODULES) {
     out.modules[name] = { setup: await addr(s.setups[name]), repo: await addr(s.repos[name]), version: "1.1" };
@@ -77,6 +82,7 @@ async function main() {
   });
   console.log(`Network file ${netFile}`);
   publishNetworkFile(netFile);
+  if (!local && process.env.VERIFY !== "0") await verifyAll(hre, out.contracts);
 }
 
 main().then(() => process.exit(0)).catch((e) => { console.error(e); process.exit(1); });

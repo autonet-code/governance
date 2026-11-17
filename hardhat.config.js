@@ -1,6 +1,6 @@
 require("@nomicfoundation/hardhat-toolbox");
 
-const { INFURA_API_KEY, SEPOLIA_PRIVATE_KEY, PRIVATE_KEY } = require("./config");
+const { INFURA_API_KEY, SEPOLIA_PRIVATE_KEY, PRIVATE_KEY, ETHERSCAN_API_KEY } = require("./config");
 
 /** @type import('hardhat/config').HardhatUserConfig */
 module.exports = {
@@ -60,38 +60,26 @@ module.exports = {
       accounts: [`0x${SEPOLIA_PRIVATE_KEY}`],
     },
   },
+  // Explorer verification (scripts/lib/verify.js). Etherscan's V2 API takes one key for every chain it
+  // serves (Ethereum and Base, mainnet and testnets); Blockscout and Sourcify need none.
   etherscan: {
-    apiKey: {
-      // Blockscout doesn't require a real API key, just a non-empty string
-      et: "blockscout",
-      ets: "blockscout",
-      etm: "blockscout",
-    },
+    apiKey: ETHERSCAN_API_KEY || "",
+  },
+  blockscout: {
+    enabled: true,
+    // Ethereum and Sepolia are built in
     customChains: [
-      {
-        network: "et",
-        chainId: 128123,
-        urls: {
-          apiURL: "https://testnet.explorer.etherlink.com/api",
-          browserURL: "https://testnet.explorer.etherlink.com",
-        },
-      },
-      {
-        network: "ets",
-        chainId: 127823,
-        urls: {
-          apiURL: "https://shadownet.explorer.etherlink.com/api",
-          browserURL: "https://shadownet.explorer.etherlink.com",
-        },
-      },
-      {
-        network: "etm",
-        chainId: 42793,
-        urls: {
-          apiURL: "https://explorer.etherlink.com/api",
-          browserURL: "https://explorer.etherlink.com",
-        },
-      },
+      { network: "base", chainId: 8453,
+        urls: { apiURL: "https://base.blockscout.com/api", browserURL: "https://base.blockscout.com" } },
+      { network: "baseSepolia", chainId: 84532,
+        urls: { apiURL: "https://base-sepolia.blockscout.com/api", browserURL: "https://base-sepolia.blockscout.com" } },
+      { network: "ets", chainId: 127823,
+        urls: { apiURL: "https://shadownet.explorer.etherlink.com/api", browserURL: "https://shadownet.explorer.etherlink.com" } },
+      { network: "etm", chainId: 42793,
+        urls: { apiURL: "https://explorer.etherlink.com/api", browserURL: "https://explorer.etherlink.com" } },
     ],
+  },
+  sourcify: {
+    enabled: true,
   },
 };
