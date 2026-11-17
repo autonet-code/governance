@@ -29,7 +29,8 @@ import "./IOptionSource.sol";
 /// Constitutional proposals: a proposal is protected, decided once when it is proposed, if any of its
 /// actions (see _isProtected) edits the Autonet charter or epoch rules or the economy's REP rate in a
 /// registry, upgrades a proxy (upgradeToAndCall or upgradeTo on any target), sets the Substrate's
-/// anchorer (setAnchorer on any target), calls the timelock, calls this governor (every governance-only setting: voting delay and period, proposal
+/// anchorer (setAnchorer on any target), calls an approved option source for anything but its election
+/// call, calls the timelock, calls this governor (every governance-only setting: voting delay and period, proposal
 /// threshold, quorum, supermajority, option sources, relay, updateTimelock), or calls the governance
 /// token for anything but reward epochs (minting, burning, minter and slasher rights, slashing,
 /// default delegation, its admin). So attaching or detaching a module that grants token rights is
@@ -134,6 +135,8 @@ contract HomebaseDAO is Initializable, GovernorUpgradeable, GovernorSettingsUpgr
             // A proxy upgrade (the Substrate's) swaps the code under an address everything trusts; the
             // Substrate's anchorer decides every mint root, a standing right as heavy as a minter's
             if (s == UPGRADE_TO_AND_CALL || s == UPGRADE_TO || s == SET_ANCHORER) return true;
+            // An approved option source's settings decide how its elections run, like the governor's own
+            if (optionSources[t] && !_isElectionCall(t, d)) return true;
             // Voting power: minting, burning, minter and slasher rights, slashing, default delegation, admin
             if (t == tk) {
                 if (s != START_PASSIVE_EPOCH && s != START_DELEGATE_EPOCH && s != SET_DELEGATE_BAR) return true;
