@@ -288,12 +288,16 @@ function lastPreparedBy(address preparer) external view returns (uint256);
 function installations() external view returns (uint256);
 
 // ModuleProcessor (no state, no rights)
-function checkCore(Core memory c) public view;
+function checkCore(Core memory c) public view;   // also: the timelock grants the governor PROPOSER_ROLE
 function checkInstall(IModuleSetup setup, uint256 id, address registry) public view returns (Core memory, Prepared memory);
+function requireAttachable(IModuleSetup setup, uint256 id) public view returns (Core memory, Prepared memory);
+function requireDetachable(IModuleSetup setup, uint256 id) public view returns (Core memory, Prepared memory);
 function attachedModule(address registry, string memory name) public view returns (bool, address);
 function installCalls(IModuleSetup setup, uint256 id) external view returns (address[] targets, uint256[] values, bytes[] calldatas);
 function uninstallCalls(IModuleSetup setup, uint256 id) external view returns (address[] targets, uint256[] values, bytes[] calldatas);
 ```
+
+The first action of every attach (detach) proposal the processor builds calls back `requireAttachable` (`requireDetachable`), so its checks hold when the proposal executes: of two attach proposals for one module the second reverts, and a stale detach can't clear a later installation's entries.
 
 - `ModuleRepo(name, maintainer)`: `createVersion(release, setup, buildMetadata, releaseMetadata)` (owner), `updateReleaseMetadata`, `getVersion(release, build)`, `latestVersion()`, `versionOf(setup)`, `isPublished(setup)`.
 - `ModuleCatalog`: `register(repo)`, `remove(name)` (owner, the curator), `names()`, `isPublished(setup)`.
