@@ -54,7 +54,7 @@ describe("Registry treasury-spend guard (rolling-window cap)", function () {
 
             await expect(
                 registry.connect(owner).setWindowDuration(0)
-            ).to.be.revertedWith("Registry: window duration must be > 0");
+            ).to.be.revertedWith("Registry: window duration out of range");
 
             await registry.connect(owner).setWindowDuration(WINDOW * 2);
             expect(await registry.windowDuration()).to.equal(WINDOW * 2);

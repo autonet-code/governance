@@ -80,6 +80,7 @@ contract HomebaseDAO is Initializable, GovernorUpgradeable, GovernorSettingsUpgr
     bytes32 private constant EPOCH_RULES_KEY = keccak256("jurisdiction.autonet.epoch_rules");
     bytes32 private constant REP_RATE_KEY = keccak256("jurisdiction.economy.rep_rate_bps");
     bytes28 private constant ECONOMY_PARITY_PREFIX = bytes28("jurisdiction.economy.parity.");
+    bytes8 private constant MODULES_PREFIX = bytes8("modules.");
     // The contract addresses every Autonet daemon reads at start: repointing one moves them all
     bytes32 private constant SUBSTRATE_KEY = keccak256("jurisdiction.autonet.substrate");
     bytes32 private constant REP_TOKEN_KEY = keccak256("jurisdiction.autonet.rep_token");
@@ -106,6 +107,7 @@ contract HomebaseDAO is Initializable, GovernorUpgradeable, GovernorSettingsUpgr
     event ProposalSupermajority(uint256 indexed proposalId, uint256 bps);
     event SupermajoritySet(uint256 oldBps, uint256 newBps);
     error InvalidSupermajority(uint256 bps);
+    error ProtectedSinceProposed(uint256 proposalId);
     /// The proposal threshold is at least 1 (the smallest unit of REP): proposing, and posting in a
     /// debate (which uses the same bar), takes membership, never nothing
     error InvalidProposalThreshold(uint256 threshold);
@@ -199,13 +201,14 @@ contract HomebaseDAO is Initializable, GovernorUpgradeable, GovernorSettingsUpgr
             bytes32 k = keccak256(kb);
             if (k == CHARTER_KEY || k == EPOCH_RULES_KEY || k == REP_RATE_KEY || k == SUBSTRATE_KEY
                 || k == REP_TOKEN_KEY || k == TOOL_BOND_KEY || k == DAO_KEY || k == TIMELOCK_KEY) return true;
-            // Any key under jurisdiction.economy.parity.: the REP the Economy mints per unit of each token
-            if (kb.length >= 28) {
+            // Any key under jurisdiction.economy.parity. (the REP the Economy mints per unit of each token)
+            // or modules. (the markers the processor attaches and detaches by)
+            if (kb.length >= 8) {
                 bytes32 w;
                 assembly ("memory-safe") {
                     w := mload(add(kb, 32))
                 }
-                if (bytes28(w) == ECONOMY_PARITY_PREFIX) return true;
+                if (bytes8(w) == MODULES_PREFIX || (kb.length >= 28 && bytes28(w) == ECONOMY_PARITY_PREFIX)) return true;
             }
         }
         return false;
@@ -423,10 +426,14 @@ contract HomebaseDAO is Initializable, GovernorUpgradeable, GovernorSettingsUpgr
         return super._queueOperations(proposalId, targets, values, calldatas, descriptionHash);
     }
 
+    /// A proposal never runs under a weaker rule than the one in force when it runs: one that was ordinary
+    /// when proposed but is protected now (a source approved since, a spend cap armed since) is refused.
+    /// Only the governor executes on the timelock, so this can't be bypassed.
     function _executeOperations(uint256 proposalId, address[] memory targets, uint256[] memory values, bytes[] memory calldatas, bytes32 descriptionHash)
         internal
         override(GovernorUpgradeable, GovernorTimelockControlUpgradeable)
     {
+        if (_supermajorityOf[proposalId] == 0 && _isProtected(targets, calldatas)) revert ProtectedSinceProposed(proposalId);
         super._executeOperations(proposalId, targets, values, calldatas, descriptionHash);
     }
 

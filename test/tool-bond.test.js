@@ -619,6 +619,14 @@ describe("ToolBond", function () {
             for (const s of [h1, h2, h3]) await fund(s, ATN(200));
         });
 
+        it("a revoked agent key can't bond a tool it registered while live", async function () {
+            const tool = ethers.id("h1 tool");
+            await substrate.connect(h1).registerTool(tool);
+            await substrate.connect(a1).revokeAgent(h1.address, "0x");
+            await expect(bond.connect(h1).bond(tool, MIN_STAKE)).to.be.revertedWithCustomError(bond, "NotLiveAgent");
+            expect(await bond.bondHousehold(tool)).to.equal(ethers.ZeroAddress);
+        });
+
         it("a revoked agent key can't commit for its household", async function () {
             await substrate.connect(a1).revokeAgent(h1.address, "0x");
             expect(await substrate.isLive(h1.address)).to.equal(false);

@@ -31,6 +31,12 @@ contract Registry is IERC721Receiver, ReentrancyGuard, Initializable {
     mapping(address => uint256) public totalEarmarked;
     // Purposes earmarked by the jurisdiction (reward epochs); see withdrawEarmarkedFunds.
     mapping(bytes32 => bool) public rewardEarmark;
+    /// A reward epoch's claim grace period, fixed when it starts: benefits.claim.gracePeriod then, and
+    /// never less than MIN_REWARD_GRACE, so no later vote can shorten the window members were promised
+    mapping(bytes32 => uint256) public rewardGrace;
+    uint256 public constant MIN_REWARD_GRACE = 30 days;
+    /// The spend guard's window can't be set so long that windowStart + windowDuration overflows
+    uint256 public constant MAX_WINDOW_DURATION = 365 days;
 
     // ---------------------------------------------------------------------
     // TREASURY-SPEND GUARD (rolling-window rate limit)
@@ -141,7 +147,7 @@ contract Registry is IERC721Receiver, ReentrancyGuard, Initializable {
      * @dev Applies to subsequent window rolls for every token. Must be > 0.
      */
     function setWindowDuration(uint256 duration) external _treasuryOps {
-        require(duration > 0, "Registry: window duration must be > 0");
+        require(duration > 0 && duration <= MAX_WINDOW_DURATION, "Registry: window duration out of range");
         windowDuration = duration;
         emit WindowDurationSet(duration);
     }
@@ -312,7 +318,11 @@ contract Registry is IERC721Receiver, ReentrancyGuard, Initializable {
         require(existing == address(0) || existing == tokenAddress, "Registry: Purpose bound to another token");
         require(_balanceOf(tokenAddress) >= totalEarmarked[tokenAddress] + amount, "Cannot earmark more than available balance");
         earmarkToken[purpose] = tokenAddress;
-        if (msg.sender == jurisdictionAddress) rewardEarmark[purpose] = true;
+        if (msg.sender == jurisdictionAddress && !rewardEarmark[purpose]) {
+            rewardEarmark[purpose] = true;
+            (bool ok, uint256 grace) = Strings.tryParseUint(getRegistryValue("benefits.claim.gracePeriod"));
+            rewardGrace[purpose] = ok && grace > MIN_REWARD_GRACE ? grace : MIN_REWARD_GRACE;
+        }
         earmarkedFunds[purpose] += amount;
         totalEarmarked[tokenAddress] += amount;
         emit FundsEarmarked(purpose, amount);
@@ -353,14 +363,14 @@ contract Registry is IERC721Receiver, ReentrancyGuard, Initializable {
      * @param paymentToken The address of the token used in that epoch.
      */
     function reclaimEarmarkedFunds(uint256 epochId, address paymentToken) external _treasuryOps {
-        uint256 gracePeriod = Strings.parseUint(getRegistryValue("benefits.claim.gracePeriod"));
-        require(gracePeriod > 0, "Registry: Grace period not set");
+        bytes32 purpose = keccak256(abi.encodePacked("REWARD", epochId, paymentToken));
+        uint256 gracePeriod = rewardGrace[purpose];
+        require(gracePeriod > 0, "Registry: Not a reward epoch");
 
         uint48 gracePeriodStartTime = IJurisdictionData(jurisdictionAddress).getRewardEpochStart(epochId + 1);
         require(gracePeriodStartTime > 0, "Registry: The subsequent epoch has not started yet");
         require(block.timestamp > gracePeriodStartTime + gracePeriod, "Registry: Claim grace period has not passed");
 
-        bytes32 purpose = keccak256(abi.encodePacked("REWARD", epochId, paymentToken));
         uint256 remainingAmount = earmarkedFunds[purpose];
         require(remainingAmount > 0, "Registry: No funds to reclaim");
 

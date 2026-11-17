@@ -400,6 +400,9 @@ contract ToolBond is Initializable {
     function bond(bytes32 digest, uint256 amount) external {
         if (amount == 0) revert ZeroAmount();
         if (substrate.toolAuthor(digest) != msg.sender) revert NotAuthor();
+        // A registered agent acts for its household only while live (as in commit): a revoked key can't
+        // tie its owner's REP to a tool's malware verdict
+        if (substrate.getAgentOwner(msg.sender) != address(0) && !substrate.isLive(msg.sender)) revert NotLiveAgent();
         Bond storage b = bonds[digest];
         b.author = msg.sender;
         // Fixed at the first bond: a later owner rotation and top-up can't move the liability

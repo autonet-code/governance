@@ -134,7 +134,7 @@ describe("Reward epochs", function () {
             const epoch = await startDelegates(REP(1000));
             await repToken.connect(bob).claimReward(epoch); // 10% of the budget
             await startEpoch(REP(1));
-            await time.increase(61);
+            await time.increase(30 * 86400 + 1); // the grace period is never below 30 days
             await registry.connect(timelock).reclaimEarmarkedFunds(epoch, usdcAddr);
             expect(await registry.totalEarmarked(usdcAddr)).to.equal(REP(1)); // only the second epoch
         });
@@ -215,7 +215,7 @@ describe("Reward epochs", function () {
             await expect(registry.connect(timelock).reclaimEarmarkedFunds(epoch, usdcAddr))
                 .to.be.revertedWith("Registry: The subsequent epoch has not started yet");
             await startEpoch(REP(1000));
-            await time.increase(86401);
+            await time.increase(30 * 86400 + 1); // a 1-day setting is floored at 30 days
             await registry.connect(timelock).reclaimEarmarkedFunds(epoch, usdcAddr);
             expect(await registry.totalEarmarked(usdcAddr)).to.equal(REP(1000)); // only epoch 2 left
             await expect(repToken.connect(bob).claimReward(epoch)).to.be.revertedWith("Registry: Insufficient earmarked funds");

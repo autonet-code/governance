@@ -159,7 +159,8 @@ contract JurisdictionFactory {
         TimelockControllerUpgradeable timelock = TimelockControllerUpgradeable(payable(core.timelock));
         timelock.grantRole(timelock.PROPOSER_ROLE(), core.governor);
         timelock.grantRole(timelock.CANCELLER_ROLE(), core.governor);
-        timelock.grantRole(timelock.EXECUTOR_ROLE(), address(0));
+        // Only through the governor (whose execute anyone may call), so its check at execution holds
+        timelock.grantRole(timelock.EXECUTOR_ROLE(), core.governor);
         timelock.revokeRole(timelock.DEFAULT_ADMIN_ROLE(), address(this));
 
         CoreParams storage p_ = pend.params;

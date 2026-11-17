@@ -50,7 +50,7 @@ Modules: EconomyRepClaim, AutonetRepClaim, ToolBond, ContentCourt
 | Contract | Control after deployment |
 |---|---|
 | Governor | Self-governed: settings changes are proposals executed via the Timelock |
-| Timelock | Governor holds `PROPOSER_ROLE` and `CANCELLER_ROLE`; `EXECUTOR_ROLE` is `address(0)`; its own admin (see [governance.md](governance.md) for what cancelling can reach) |
+| Timelock | Governor holds `PROPOSER_ROLE` and `CANCELLER_ROLE`; `EXECUTOR_ROLE` is the Governor alone (anyone may call the Governor's `execute`, which checks the proposal is still allowed to run); its own admin (see [governance.md](governance.md) for what cancelling can reach) |
 | Registry | `owner` = Timelock (treasury ops, earmark release, registry edits). `jurisdictionAddress` = the token (earmark, disburse). No `wrapper` |
 | RepToken | `admin` = Timelock (mint, burn, setters); `timelockAddress` (the real Timelock, set once at initialization) gates reward epochs; `minters` mint, `slashers` slash |
 | Economy | `onlyGovernance`: `admin` until DAO addresses are set, then the Timelock forever |
@@ -60,7 +60,7 @@ Modules: EconomyRepClaim, AutonetRepClaim, ToolBond, ContentCourt
 
 `Economy` holds `nativeProjectImplementation` and `erc20ProjectImplementation`. `createProject` / `createERC20Project` require the caller to hold at least `projectThreshold` REP, then `Clones.clone` the implementation (EIP-1167), initialize it with the Timelock and Governor addresses, and mark it in `isProjectContract`. Only marked projects can call `updateEarnings`, `updateSpendings`, `registerBacker` and `registerProjectRoles`, which build the per-user profile that `EconomyRepClaim.claim` reads. Platform fees go straight to the Registry.
 
-`setImplementations` is governance-gated and affects only future projects. Existing clones keep their implementation.
+`setImplementations` is set by the module's setup before the handover and fixed after it: project clones report earnings, which mint REP, so their code can't change by vote. A new implementation comes with a new module version (detach and attach, both constitutional).
 
 **Admin hand-off.** `Economy.initialize` sets `admin = msg.sender`, here `EconomySetup`, which clones the Economy and initializes it in the same transaction. While `timelockAddress == 0`, `onlyGovernance` means `admin`; `EconomySetup.prepareInstallation` configures the Economy and calls `setDaoAddresses` (admin only, once) in the same transaction, after which `onlyGovernance` means the Timelock and `transferAdmin` is disabled. A prepared but unattached Economy is already Timelock-governed; attaching only grants its `EconomyRepClaim` minter rights and records the Registry keys.
 
@@ -120,7 +120,7 @@ finalize(core, modules, keys, values)               (last tx, originator only)
     registry.batchEditRegistry(module entries)
     emit ModuleAttached
   token.setAdmin(timelock); registry.transferOwnership(timelock)
-  timelock: PROPOSER and CANCELLER to the Governor, EXECUTOR to address(0), revoke factory admin
+  timelock: PROPOSER, CANCELLER and EXECUTOR to the Governor, revoke factory admin
   emit NewDaoCreated; delete the pending core
 ```
 

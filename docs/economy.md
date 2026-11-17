@@ -210,7 +210,7 @@ createERC20Project(name, contractor, arbiter, termsHash, repo, description, toke
 | `setProjectThreshold(n)` | none | 0 |
 | `setAppealPeriod(s)` | none | 604800 (7 days) |
 | `setMaxImmediateBps(bps)` | 0 to 5000 | 2000 |
-| `setImplementations(native, erc20)` | none | unset |
+| `setImplementations(native, erc20)` | admin, before the handover only | unset |
 
 Projects read parameters live, except cooling-off end and arbitration fee, which are fixed when set. Details and proposal examples: [registry-settings.md](registry-settings.md).
 

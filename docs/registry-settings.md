@@ -19,7 +19,7 @@ Setters are `onlyGovernance`: the Economy's `admin` until `setDaoAddresses` runs
 | `appealPeriod` | seconds | 604800 (7 days) | none | `setAppealPeriod(uint)` | At ruling, as set; also the arbiter's exclusive window. Projects only; ContentCourt has its own `appealPeriod` |
 | `arbitrationTimeout` | seconds | 2592000 (30 days) | none | `setArbitrationTimeout(uint)` | When a dispute starts, as `arbitrationDeadline`; after it anyone can close an unruled dispute with a full refund |
 | `maxImmediateBps` | bps per contribution | 2000 (20%) | 0 to 5000 | `setMaxImmediateBps(uint)` | On each contribution |
-| implementations | addresses | unset | none | `setImplementations(native, erc20)` | New projects only |
+| implementations | addresses | set by the setup | fixed after the handover | `setImplementations(native, erc20)` (setup only) | |
 
 `minCoolingOffPeriod` is not governed: `EconomySetup` sets it from its immutable before the hand-over (`setMinCoolingOffPeriod`, admin only), 1 day by default and 60 seconds on chain 31337. Projects don't floor cooling-off or the appeal window at a proposal lifecycle; a DAO proposal registered inside them holds them instead ([economy.md](economy.md#dao-proposal-holds)).
 
@@ -47,7 +47,7 @@ Attaching a module records its entries; detaching clears them. See [modules.md](
 
 | Key | Value |
 |-----|-------|
-| `modules.<name>` | `"<setup>:<id>"` for each attached module (`economy`, `content_court`, `autonet`) |
+| `modules.<name>` | `"<setup>:<id>"` for each attached module (`economy`, `content_court`, `autonet`). Constitutional to edit by hand |
 | `jurisdiction.economy` | The Economy. Its presence marks an economy DAO |
 | `jurisdiction.economy.rep_claim` | The Economy's `EconomyRepClaim` |
 | `jurisdiction.content_court.court` | The ContentCourt ([content-court.md](content-court.md)) |
@@ -95,7 +95,7 @@ It applies when the user claims, like the parity, so a change also reaches REP e
 
 ### `benefits.claim.gracePeriod`
 
-Seconds after the next reward epoch starts before `Registry.reclaimEarmarkedFunds(epochId, token)` can release an epoch's unclaimed budget. Required: reclaim reverts while it is unset. Example `2592000` (30 days).
+Seconds after the next reward epoch starts before `Registry.reclaimEarmarkedFunds(epochId, token)` can release an epoch's unclaimed budget. Read when each epoch starts and fixed for that epoch (`Registry.rewardGrace(purpose)`), never below 30 days (`MIN_REWARD_GRACE`): unset or shorter means 30 days, and a later edit applies only to later epochs.
 
 ### Treasury inflows from the economy
 

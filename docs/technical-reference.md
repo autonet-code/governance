@@ -11,7 +11,7 @@ Per-contract API for the production suite: key functions, parameters, constants,
 
 | Contract | Privileged party after finalize | Notes |
 |----------|----------------------------------|-------|
-| TimelockController (`JurisdictionTimelock`) | `PROPOSER_ROLE`, `CANCELLER_ROLE`: the governor. `EXECUTOR_ROLE`: `address(0)` (anyone). Factory's `DEFAULT_ADMIN_ROLE` revoked | All governance actions are timelock calls |
+| TimelockController (`JurisdictionTimelock`) | `PROPOSER_ROLE`, `CANCELLER_ROLE`, `EXECUTOR_ROLE`: the governor (anyone may call the governor's `execute`). Factory's `DEFAULT_ADMIN_ROLE` revoked | All governance actions are timelock calls |
 | RepToken | `admin` = timelock; `timelockAddress` set once at initialization (the timelock); `minters` and `slashers` granted by modules or proposals | See the old-factory caveat below |
 | Registry | `owner` = timelock; `wrapper` = `address(0)`; `jurisdictionAddress` = the token | Old standard-factory DAOs have the factory as `wrapper` |
 | Economy | `timelockAddress` set once by `setDaoAddresses` (inside `EconomySetup.prepareInstallation`); `admin` frozen | `economy` module |
@@ -114,9 +114,9 @@ function initialize(address _owner, address _wrapper) external initializer   // 
 | `earmarkFunds(bytes32 purpose, uint256 amount, address token)` | `owner` or `jurisdictionAddress` | Cannot exceed unreserved balance; purpose bound to one token |
 | `withdrawEarmarkedFunds(bytes32 purpose, uint256 amount)` | `owner` | Releases the reservation (funds stay); not for reward earmarks |
 | `disburseEarmarked(address recipient, uint256 amount, bytes32 purpose, address token)` | `jurisdictionAddress` | `nonReentrant`, metered |
-| `reclaimEarmarkedFunds(uint256 epochId, address paymentToken)` | `owner` | Requires `benefits.claim.gracePeriod` |
+| `reclaimEarmarkedFunds(uint256 epochId, address paymentToken)` | `owner` | After the epoch's `rewardGrace` (fixed at its start, at least 30 days) from the next epoch's start |
 | `setSpendCap(address token, uint256 cap)` | `owner` | `0` = unmetered (default) |
-| `setWindowDuration(uint256)` | `owner` | Default `7 days`, `> 0` |
+| `setWindowDuration(uint256)` | `owner` | Default `7 days`, `> 0` and at most `MAX_WINDOW_DURATION` (365 days) |
 | `remainingInWindow(address token) view` | anyone | `type(uint256).max` if unmetered |
 
 Spend guard: a fixed (not sliding) window per token. Worst case across a boundary is 2x the cap; size caps at half the tolerable burst. `NATIVE_TOKEN = 0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE`. Configuration keys are listed in [registry-settings.md](registry-settings.md).
@@ -149,7 +149,7 @@ modifier onlyGovernance() {
 
 | Function | Bounds | Event |
 |----------|--------|-------|
-| `setImplementations(address _native, address _erc20)` | none | none |
+| `setImplementations(address _native, address _erc20)` | admin, before the handover only | none |
 | `setPlatformFee(uint)` | `MIN_PLATFORM_FEE_BPS (100) <= x <= MAX_PLATFORM_FEE_BPS (5000)` | `PlatformFeeSet` |
 | `setAuthorFee(uint)` | at most `MAX_AUTHOR_FEE_BPS` (2500) | `AuthorFeeSet` |
 | `setArbitrationFee(uint)` | at most `MAX_ARBITRATION_FEE_BPS` (2500) | `ArbitrationFeeSet` |
@@ -265,7 +265,7 @@ function pendingOf(address registry) external view returns (address originator, 
 ```
 
 - `deployCore`: clones each implementation (EIP-1167) and initializes it in the same transaction: Timelock (admin = factory), Registry (owner = factory, no wrapper), token (RepToken with `timelockAddress` = the Timelock, admin = factory), Governor (`launcher` = factory, `supermajorityBps` or `DEFAULT_SUPERMAJORITY_BPS`), then `setJurisdictionAddress(token)`. Records the pending core under its Registry, bound to `msg.sender`. Emits `CoreDeployed`.
-- `finalize`: originator only. Writes `keys`/`values`, then for each module in order runs `ModuleProcessor.checkInstall`, executes its `install` actions (only against this token or Registry), writes its entries and emits `ModuleAttached`. Then token admin and Registry ownership to the timelock, governor gets `PROPOSER_ROLE` and `CANCELLER_ROLE`, `EXECUTOR_ROLE` to `address(0)`, factory admin role revoked. Emits `NewDaoCreated` and deletes the pending entry.
+- `finalize`: originator only. Writes `keys`/`values`, then for each module in order runs `ModuleProcessor.checkInstall`, executes its `install` actions (only against this token or Registry), writes its entries and emits `ModuleAttached`. Then token admin and Registry ownership to the timelock, governor gets `PROPOSER_ROLE`, `CANCELLER_ROLE` and `EXECUTOR_ROLE`, factory admin role revoked. Emits `NewDaoCreated` and deletes the pending entry.
 - `deploy`: `deployCore` plus `finalize` with no modules.
 - Errors: `BadParams` (member and amount lengths differ, or `executionDelay > type(uint32).max`), `NotPending`, `NotOriginator`, `WrongCore`, `ForeignTarget(target)`, `ActionFailed(index)`.
 

@@ -22,6 +22,11 @@ interface IProcTimelock {
     function hasRole(bytes32 role, address account) external view returns (bool);
 }
 
+interface IProcToken {
+    function registryAddress() external view returns (address);
+    function timelockAddress() external view returns (address);
+}
+
 /// @title ModuleProcessor
 /// @notice Checks module installations and builds the proposal actions that attach or detach them
 ///         (Aragon OSx: PluginSetupProcessor, except that the jurisdiction's timelock executes the
@@ -50,14 +55,16 @@ contract ModuleProcessor {
         catalog = _catalog;
     }
 
-    /// @notice A live jurisdiction: Registry, Timelock, token and Governor point at each other, and the
-    ///         Timelock takes proposals from the Governor (which a contract merely claiming the token and
-    ///         Timelock can't fake).
+    /// @notice A live jurisdiction: Registry, Timelock, token and Governor point at each other. Each link
+    ///         is read from a contract already bound, so none can be faked: the Timelock takes proposals
+    ///         from the Governor, the Governor names the token, and the token (set once at creation)
+    ///         names the Registry and the Timelock.
     function checkCore(Core memory c) public view {
         IProcRegistry r = IProcRegistry(c.registry);
         if (r.owner() != c.timelock || r.jurisdictionAddress() != c.token
             || IProcGovernor(c.governor).token() != c.token || IProcGovernor(c.governor).timelock() != c.timelock
-            || !IProcTimelock(c.timelock).hasRole(keccak256("PROPOSER_ROLE"), c.governor)) {
+            || !IProcTimelock(c.timelock).hasRole(keccak256("PROPOSER_ROLE"), c.governor)
+            || IProcToken(c.token).registryAddress() != c.registry || IProcToken(c.token).timelockAddress() != c.timelock) {
             revert NotAJurisdiction();
         }
     }

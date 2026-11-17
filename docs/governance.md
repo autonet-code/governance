@@ -94,6 +94,7 @@ Protection is decided once, in `propose`, from the proposal's targets and callda
 | `upgradeToAndCall` or `upgradeTo` on any target | A proxy upgrade, such as the Substrate's (ERC-1967, upgradeable only by the DAO's Timelock), swaps the code under an address that balances, wallets and every daemon trust. Matched on any target like registry edits, so it needs no address |
 | `setAnchorer` on any target | The Substrate's anchorer decides every epoch's mint root. Attaching Autonet makes the AnchorElection the anchorer; moving it to any other address hands that power over for good, as heavy as granting a minter |
 | Any call to an approved option source other than its election call (`isElectionCall`) | The source's settings decide how its elections run: the AnchorElection's `setParams` decides who may put an epoch close on the ballot and how many. Like the governor's own settings, and whatever a source gains later |
+| `editRegistry` or `batchEditRegistry` writing any key under `modules.`, on any target | The markers the processor attaches and detaches by: clearing one would strand an attached module's rights and let a second installation attach, and a bad one would block every detach |
 | `setSpendCap` that raises an armed cap or sets 0 (removes a cap, even where none is armed yet), or `setWindowDuration` that shortens the window, on any target | The Registry's spend guard is meant to hold against a captured vote, so loosening it takes more than the vote it resists: otherwise one proposal could lift the cap and drain the treasury. Judged against the target when proposed (its `maxPerWindow(token)` and `windowDuration()`; a target that can't answer counts as loosening). Arming an unmetered token, lowering a cap and lengthening the window stay ordinary, so tightening is quick. An ordinary proposal can never set a cap above the one in force when it was proposed; one that arms a token proposed while it was unmetered could still replace a tighter cap set later |
 | Any call to the DAO's Timelock | Its roles (`grantRole` would let a contract schedule calls without a vote), delay (the execution delay) and admin are what make votes binding |
 | Any call to the governor itself | Only governance can call it, so every call is a change to how votes run: `setVotingDelay`, `setVotingPeriod`, `setProposalThreshold`, `updateQuorumNumerator` (the super quorum follows the quorum and the supply, and has no setter), `setSupermajority`, `setOptionSource` (which proposals run as elections), `updateTimelock`, and `relay`, which makes the governor, the Timelock's proposer, call anything |
@@ -112,7 +113,7 @@ Rights already granted keep working without a vote: a minter keeps minting, a sl
 | Role | Holder after deployment |
 |---|---|
 | `PROPOSER_ROLE` | The Governor only |
-| `EXECUTOR_ROLE` | `address(0)`, i.e. anyone |
+| `EXECUTOR_ROLE` | the governor alone. Anyone may call the governor's `execute`, which refuses a proposal that was ordinary when proposed but is protected now (`ProtectedSinceProposed`: a source approved or a spend cap armed since), so a proposal never runs under a weaker rule than the one in force when it runs |
 | `CANCELLER_ROLE` | The governor (standard OZ wiring). The public `cancel` only works while a proposal is Pending, so no one can stop a queued operation; the timelock administers itself, so the DAO can grant this role to a guardian by proposal |
 | `DEFAULT_ADMIN_ROLE` | The Timelock itself (OZ default); the factory's grant is revoked |
 
@@ -208,7 +209,7 @@ Nothing on chain stops a member from delegating to their own second wallet and e
 
 **Claiming.** `claimReward(epochId)` marks `hasClaimedReward[epochId][caller]`, then calls `Registry.disburseEarmarked`, which pays ERC20 or native currency. Zero rewards revert.
 
-**Unclaimed funds.** After the next epoch has started and `benefits.claim.gracePeriod` seconds have passed since that start, the Timelock can call `Registry.reclaimEarmarkedFunds(epochId, paymentToken)` to release the remaining reservation back to the free treasury balance. The money never leaves the Registry; only the earmark is lifted.
+**Unclaimed funds.** Each epoch's claim window is fixed when the epoch starts: `benefits.claim.gracePeriod` at that moment, never less than 30 days (`Registry.MIN_REWARD_GRACE`), so no later vote can cut it short. After the next epoch has started and that window has passed since that start, the Timelock can call `Registry.reclaimEarmarkedFunds(epochId, paymentToken)` to release the remaining reservation back to the free treasury balance. The money never leaves the Registry; only the earmark is lifted.
 
 `getRewardEpochStart(epochId)` is the only `IJurisdictionData` function and is what the Registry uses for that grace-period check.
 

@@ -172,7 +172,11 @@ contract Economy is IEconomy, Initializable {
         emit MinCoolingOffPeriodSet(newMin);
     }
 
-    function setImplementations(address _native, address _erc20) external onlyGovernance {
+    /// Set by the module's setup before the handover, and fixed after it: a project clone is trusted to
+    /// report earnings (which mint REP), so swapping its code would let a majority mint at will. A new
+    /// implementation comes with a new module version (detach and attach), which is constitutional.
+    function setImplementations(address _native, address _erc20) external {
+        require(timelockAddress == address(0) && msg.sender == admin, "Protected");
         nativeProjectImplementation = _native;
         erc20ProjectImplementation = _erc20;
     }
