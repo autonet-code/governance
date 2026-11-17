@@ -134,6 +134,34 @@ describe("DAO proposal holds", function () {
             expect(await project.stage()).to.equal(Stage.Dispute);
         });
 
+        it("a veto proposed while the work is ongoing holds the payout that follows the declaration", async function () {
+            const { dao, timelock, project } = await signed();
+            const p = await propose(dao, await veto(project), "Veto a project under way");
+            const until = await lastLanding(dao, timelock, p.id);
+            await expect(project.registerDaoProposal(...p.args))
+                .to.emit(project, "DaoProposalRegistered").withArgs(p.id, false, until);
+            // The contractor declares at once, and the dispute window is shorter than the vote
+            await project.connect(contractor).declareDone();
+            await time.increase(1);
+            await dao.connect(member).castVote(p.id, 1);
+            await time.increaseTo((await project.reviewEnds()) + 1n);
+            expect(until).to.be.gt(await project.reviewEnds());
+            await expect(project.connect(contractor).withdrawAsContractor()).to.be.revertedWith("Nothing to withdraw");
+            await dao.queue(...p.args);
+            await time.increase(Number(await timelock.getMinDelay()) + 1);
+            await dao.execute(...p.args);
+            expect(await project.stage()).to.equal(Stage.Closed);
+            expect(await project.availableToContractor()).to.equal(0n);
+            expect(await P.gained(project, backer, () => project.connect(backer).withdrawAsContributor())).to.equal(E(3) * 9750n / 10000n);
+        });
+
+        it("a veto can't be registered on an ongoing project once its duration has ended", async function () {
+            const { dao, project } = await signed();
+            await time.increaseTo((await project.deadline()) + 1n);
+            const p = await propose(dao, await veto(project), "Veto an expired project");
+            await expect(project.registerDaoProposal(...p.args)).to.be.revertedWith("The window to hold this project has closed");
+        });
+
         it("a veto proposed after the window has closed can't hold what is already the contractor's", async function () {
             const { dao, timelock, project } = await signed();
             await project.connect(contractor).declareDone();
@@ -208,8 +236,6 @@ describe("DAO proposal holds", function () {
         await expect(project.registerDaoProposal(...lateVeto.args)).to.be.revertedWith("The window to hold this project has closed");
         await time.increaseTo(held);
         await project.connect(contractor).signContract();
-        // While the work is ongoing there is nothing a proposal could hold
-        await expect(project.registerDaoProposal(...lateVeto.args)).to.be.revertedWith("Nothing to hold in this stage");
 
         await P.toDispute(project, contractor, [member]);
         await project.connect(arbiter).arbitrate(30, "ruling");

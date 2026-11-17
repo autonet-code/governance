@@ -23,7 +23,7 @@ describe("Edge Case Tests", function () {
     const AUTHOR_FEE_BPS = 500n;
     const PROJECT_THRESHOLD = E(1000);
 
-    const platformFee = (x) => x * PLATFORM_FEE_BPS / 10000n;
+    const platformFee = (x) => (x * PLATFORM_FEE_BPS + 9999n) / 10000n; // rounds up
     const authorFee = (x) => (x - platformFee(x)) * AUTHOR_FEE_BPS / 10000n;
     // What the contractor receives of a payout of x
     const net = (x) => x - platformFee(x) - authorFee(x);

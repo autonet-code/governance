@@ -159,7 +159,7 @@ The contractor is more than an address. The backers chose this contractor, and a
 
 ## The DAO's veto
 
-The DAO can veto any project until it closes. A veto closes the project and returns to the backers what the project still holds for them, less the platform fee, and a frivolous project therefore still costs its backers something. Before signing, a veto returns the immediate shares as well. After signing, the immediate shares are the contractor's, and once the dispute window has closed, so are the shares nobody disputed. Deposits go back in full.
+The DAO can veto any project until it closes. A veto closes the project and returns to the backers what the project still holds for them, less the platform fee, and a frivolous project therefore still costs its backers something. A project that has run its course by the clock (its duration ended, its ruling past appeal) has closed, whether or not anyone has made the call that records it, and a veto does nothing to it. Before signing, a veto returns the immediate shares as well. After signing, the immediate shares are the contractor's, and once the dispute window has closed, so are the shares nobody disputed. Deposits go back in full.
 
 A veto proposal registered on the project during the dispute window holds the payout until the proposal is decided, the same way one registered during the cooling-off period holds the signing.
 

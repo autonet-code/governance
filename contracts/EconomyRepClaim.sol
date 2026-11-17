@@ -6,18 +6,11 @@ import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Ini
 import "@openzeppelin/contracts/utils/Strings.sol";
 
 interface IEconomyProfile {
-    struct UserProfile {
-        address[] earnedTokens;
-        uint[] earnedAmounts;
-        address[] spentTokens;
-        uint[] spentAmounts;
-        address[] projectsAsAuthor;
-        address[] projectsAsContractor;
-        address[] projectsAsArbiter;
-    }
-    function getUser(address userAddress) external view returns (UserProfile memory);
-    function ledgerOf(address user) external view returns (address[] memory earnedTokens, uint[] memory earnedAmounts,
-        address[] memory spentTokens, uint[] memory spentAmounts);
+    function earningsOf(address user) external view returns (address[] memory tokens, uint[] memory amounts);
+    function recordedSpendingsOf(address user) external view returns (address[] memory tokens, uint[] memory amounts);
+    function backedCount(address user) external view returns (uint);
+    function backedSpendings(address user, uint start, uint count) external view
+        returns (address[] memory projects, address[] memory tokens, uint[] memory amounts);
 }
 
 interface IClaimRep {
@@ -30,7 +23,7 @@ interface IClaimRep {
 ///         see docs/registry-settings.md), times the module-wide `jurisdiction.economy.rep_rate_bps`
 ///         (absent: 10000, the full amount; read at claim time like the parity). A RepToken minter, granted when the Economy module is
 ///         attached and revoked when it is detached. Claims are tracked here, per Economy, so each
-///         earning and spending counts once.
+///         earning and spending counts once: earnings per token, spending per backed project.
 contract EconomyRepClaim is Initializable {
     uint256 internal constant PARITY_ONE = 1e18;
     uint256 internal constant BPS = 10000;
@@ -40,7 +33,10 @@ contract EconomyRepClaim is Initializable {
     IClaimRep public repToken;
     Registry public registry;
 
-    mapping(address => mapping(address => uint256)) public claimedEarnings;
+    mapping(address => mapping(address => uint256)) public claimedEarnings;  // user => token => earnings claimed
+    mapping(address => mapping(address => uint256)) public claimedOnProject; // user => project => spending on it claimed
+    mapping(address => mapping(address => uint256)) public claimedRecorded;  // user => token => recorded spending claimed
+    // user => token => all the spending claimed in that token, on projects and recorded: a total for display
     mapping(address => mapping(address => uint256)) public claimedSpendings;
 
     event ReputationClaimedFromEconomy(address indexed user, uint256 amount);
@@ -58,32 +54,64 @@ contract EconomyRepClaim is Initializable {
 
     /// While the rate is 0 or unreadable, nothing is taken, so nothing accrued is lost: it is claimed once
     /// the rate is set again. A token whose parity can't be read is skipped the same way.
-    function claim() external returns (uint256 amount) {
+    function claim() external returns (uint256) {
+        return _claim(0, type(uint256).max);
+    }
+
+    /// The same, counting the spending on only `count` of the caller's backed projects, from index
+    /// `start` (see Economy.backedCount). Every backed project is read on each claim, so a member who
+    /// backed more than one transaction can read claims in ranges; earnings are counted every time.
+    function claimRange(uint256 start, uint256 count) external returns (uint256) {
+        return _claim(start, count);
+    }
+
+    function _claim(uint256 start, uint256 count) private returns (uint256 amount) {
         (bool rateOk, uint256 rate) = _rate();
         if (!rateOk || rate == 0) return 0;
-        (address[] memory eTokens, uint[] memory eAmounts, address[] memory sTokens, uint[] memory sAmounts) =
-            economy.ledgerOf(msg.sender);
-        for (uint256 i = 0; i < eTokens.length; i++) {
-            amount += _take(claimedEarnings[msg.sender], eTokens[i], eAmounts[i]);
+        address user = msg.sender;
+
+        (address[] memory tokens, uint[] memory amounts) = economy.earningsOf(user);
+        for (uint256 i = 0; i < tokens.length; i++) {
+            (uint256 rep, ) = _take(claimedEarnings[user], tokens[i], tokens[i], amounts[i]);
+            amount += rep;
         }
-        for (uint256 i = 0; i < sTokens.length; i++) {
-            amount += _take(claimedSpendings[msg.sender], sTokens[i], sAmounts[i]);
+        (tokens, amounts) = economy.recordedSpendingsOf(user);
+        for (uint256 i = 0; i < tokens.length; i++) {
+            (uint256 rep, uint256 taken) = _take(claimedRecorded[user], tokens[i], tokens[i], amounts[i]);
+            amount += rep;
+            if (taken > 0) claimedSpendings[user][tokens[i]] += taken;
         }
+        address[] memory projects;
+        (projects, tokens, amounts) = economy.backedSpendings(user, start, count);
+        for (uint256 i = 0; i < projects.length; i++) {
+            (uint256 rep, uint256 taken) = _take(claimedOnProject[user], projects[i], tokens[i], amounts[i]);
+            amount += rep;
+            if (taken > 0) claimedSpendings[user][tokens[i]] += taken;
+        }
+
         amount = amount * rate / BPS;
         if (amount > 0) {
-            repToken.mint(msg.sender, amount);
-            emit ReputationClaimedFromEconomy(msg.sender, amount);
+            repToken.mint(user, amount);
+            emit ReputationClaimedFromEconomy(user, amount);
         }
     }
 
     /// @notice REP `user` could claim now.
-    function claimable(address user) external view returns (uint256 amount) {
+    function claimable(address user) external view returns (uint256) {
+        return claimableRange(user, 0, type(uint256).max);
+    }
+
+    /// @notice REP `user` could claim now with `claimRange(start, count)`.
+    function claimableRange(address user, uint256 start, uint256 count) public view returns (uint256 amount) {
         (bool rateOk, uint256 rate) = _rate();
         if (!rateOk) return 0;
-        (address[] memory eTokens, uint[] memory eAmounts, address[] memory sTokens, uint[] memory sAmounts) =
-            economy.ledgerOf(user);
-        for (uint256 i = 0; i < eTokens.length; i++) amount += _pending(claimedEarnings[user][eTokens[i]], eTokens[i], eAmounts[i]);
-        for (uint256 i = 0; i < sTokens.length; i++) amount += _pending(claimedSpendings[user][sTokens[i]], sTokens[i], sAmounts[i]);
+        (address[] memory tokens, uint[] memory amounts) = economy.earningsOf(user);
+        for (uint256 i = 0; i < tokens.length; i++) amount += _pending(claimedEarnings[user][tokens[i]], tokens[i], amounts[i]);
+        (tokens, amounts) = economy.recordedSpendingsOf(user);
+        for (uint256 i = 0; i < tokens.length; i++) amount += _pending(claimedRecorded[user][tokens[i]], tokens[i], amounts[i]);
+        address[] memory projects;
+        (projects, tokens, amounts) = economy.backedSpendings(user, start, count);
+        for (uint256 i = 0; i < projects.length; i++) amount += _pending(claimedOnProject[user][projects[i]], tokens[i], amounts[i]);
         amount = amount * rate / BPS;
     }
 
@@ -93,13 +121,18 @@ contract EconomyRepClaim is Initializable {
         return ok ? rep : 0;
     }
 
-    function _take(mapping(address => uint256) storage claimed, address token, uint256 total) private returns (uint256) {
-        uint256 prev = claimed[token];
-        if (total <= prev) return 0;
-        (bool ok, uint256 rep) = _reputation(token, total - prev);
-        if (!ok) return 0; // an unreadable parity: left unclaimed, for when it is fixed
-        claimed[token] = total;
-        return rep;
+    // Takes what `total` adds over the mark kept under `key` (a token, or a project): the REP it is
+    // worth in `token`, and the amount taken
+    function _take(mapping(address => uint256) storage claimed, address key, address token, uint256 total)
+        private returns (uint256 rep, uint256 taken)
+    {
+        uint256 prev = claimed[key];
+        if (total <= prev) return (0, 0);
+        bool ok;
+        (ok, rep) = _reputation(token, total - prev);
+        if (!ok) return (0, 0); // an unreadable parity: left unclaimed, for when it is fixed
+        claimed[key] = total;
+        taken = total - prev;
     }
 
     /// The rate in basis points: 10000 when unset

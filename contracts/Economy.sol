@@ -223,15 +223,53 @@ contract Economy is IEconomy, Initializable {
         c.numberOfProjects = deployedProjects.length;
     }
 
-    /// A user's earnings and spendings per token, without the role lists getUser returns: what the REP
-    /// claim reads, so nobody can make a member's claim unaffordable by naming them on many projects
+    /// A user's earnings and spendings per token, without the role lists getUser returns
     function ledgerOf(address user) external view returns (address[] memory earnedTokens, uint[] memory earnedAmounts,
         address[] memory spentTokens, uint[] memory spentAmounts)
     {
-        earnedTokens = _earnedTokens[user];
-        earnedAmounts = new uint[](earnedTokens.length);
-        for (uint i = 0; i < earnedTokens.length; i++) earnedAmounts[i] = earnings[user][earnedTokens[i]];
+        (earnedTokens, earnedAmounts) = earningsOf(user);
         (spentTokens, spentAmounts) = _spendingsOf(user);
+    }
+
+    // What the REP claim reads. Earnings are per token, so no number of projects naming someone can make
+    // their claim unaffordable. Spending is read project by project, in ranges, so a member who backed
+    // more projects than one transaction can read still claims.
+
+    function earningsOf(address user) public view returns (address[] memory tokens, uint[] memory amounts) {
+        tokens = _earnedTokens[user];
+        amounts = new uint[](tokens.length);
+        for (uint i = 0; i < tokens.length; i++) amounts[i] = earnings[user][tokens[i]];
+    }
+
+    /// Spendings written to the ledger directly (none by the current projects, which report theirs
+    /// through spentBy)
+    function recordedSpendingsOf(address user) external view returns (address[] memory tokens, uint[] memory amounts) {
+        tokens = _spentTokens[user];
+        amounts = new uint[](tokens.length);
+        for (uint i = 0; i < tokens.length; i++) amounts[i] = spendings[user][tokens[i]];
+    }
+
+    function backedCount(address user) external view returns (uint) {
+        return projectsAsBacker[user].length;
+    }
+
+    /// The projects `user` backed, from index `start`, at most `count` of them: each one's payment
+    /// token and what it reports the user spent on it (0 until the user's share is settled)
+    function backedSpendings(address user, uint start, uint count) external view
+        returns (address[] memory projects, address[] memory tokens, uint[] memory amounts)
+    {
+        address[] storage backed = projectsAsBacker[user];
+        if (start > backed.length) start = backed.length;
+        if (count > backed.length - start) count = backed.length - start;
+        projects = new address[](count);
+        tokens = new address[](count);
+        amounts = new uint[](count);
+        for (uint i = 0; i < count; i++) {
+            address project = backed[start + i];
+            projects[i] = project;
+            tokens[i] = projectToken[project];
+            amounts[i] = IProjectSpending(project).spentBy(user);
+        }
     }
 
     function getUser(address userAddress) public view returns (UserProfile memory) {
@@ -372,6 +410,7 @@ contract Economy is IEconomy, Initializable {
         require(timelockAddress == address(0), "DAO addresses can only be set once.");
         require(msg.sender == admin, "Protected");
         require(_timelock != address(0), "Invalid timelock");
+        require(_registry != address(0), "Invalid registry"); // the treasury every project pays its fees to
         timelockAddress = _timelock;
         registryAddress = _registry;
         governorAddress = _governor;

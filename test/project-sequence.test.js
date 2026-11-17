@@ -14,7 +14,7 @@ for (const kind of ["native", "ERC20"]) {
     describe(`Project sequence (${kind})`, function () {
         let f, economy, token, timelock, registry, author, contractor, arbiter, b1, b2, b3, outsider;
         const FEE = 500n, PLATFORM = 100n, AUTHOR = 100n;
-        const platformFee = (x) => x * PLATFORM / 10000n;
+        const platformFee = (x) => (x * PLATFORM + 9999n) / 10000n; // rounds up
         const authorFee = (x) => (x - platformFee(x)) * AUTHOR / 10000n;
         // What the contractor receives of a payout of x
         const net = (x) => x - platformFee(x) - authorFee(x);
@@ -405,7 +405,9 @@ for (const kind of ["native", "ERC20"]) {
 
             it("an open project takes them when its parties are named, not when it was created", async function () {
                 const p = await P.createProject(economy, { author, token });
-                expect((await p.terms()).platformFeeBps).to.equal(0n);
+                const open = await p.terms();
+                // Until then it carries only the platform fee of its creation, for a veto
+                expect([open.platformFeeBps, open.disputeWindow, open.duration]).to.deep.equal([PLATFORM, 0n, 0n]);
                 await economy.connect(timelock).setPlatformFee(700);
                 await economy.connect(timelock).setDisputeWindow(2 * DAY);
                 await expect(p.connect(author).setParties(contractor.address, arbiter.address, "t", 5 * DAY)).to.emit(p, "TermsFixed");
@@ -475,12 +477,16 @@ for (const kind of ["native", "ERC20"]) {
         describe("The DAO's veto", function () {
             const afterFee = (x) => x * (10000n - PLATFORM) / 10000n;
 
-            it("before the parties are named it takes the current platform fee", async function () {
+            it("before the parties are named it takes the platform fee of the project's creation, not one raised for the occasion", async function () {
                 const p = await P.createProject(economy, { author, token });
                 await P.fund(p, b1, E(60));
-                await economy.connect(timelock).setPlatformFee(300);
+                const treasuryBefore = await P.balanceOf(p, registry);
+                // One proposal could raise the fee, veto and lower it again
+                await economy.connect(timelock).setPlatformFee(5000);
                 await p.connect(timelock).daoVeto();
-                expect(await P.gained(p, b1, () => p.connect(b1).withdrawAsContributor())).to.equal(E(60) * 9700n / 10000n);
+                await economy.connect(timelock).setPlatformFee(100);
+                expect((await P.balanceOf(p, registry)) - treasuryBefore).to.equal(E(60) / 100n);
+                expect(await P.gained(p, b1, () => p.connect(b1).withdrawAsContributor())).to.equal(afterFee(E(60)));
             });
 
             it("inside the dispute window it refunds every share, and the deposits in full", async function () {

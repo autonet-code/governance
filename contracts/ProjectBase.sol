@@ -183,6 +183,9 @@ abstract contract ProjectBase is Initializable {
             _fixTerms(_duration);
             stage = Stage.Pending;
         } else {
+            // No parties, no terms yet. Only a veto can take a fee from an open project, and it takes
+            // the platform fee of this moment, which every backer can read before funding
+            terms.platformFeeBps = uint16(IGovernedEconomy(_economy).platformFeeBps());
             stage = Stage.Open;
         }
     }
@@ -311,6 +314,10 @@ abstract contract ProjectBase is Initializable {
     function closeExpired() public {
         require(stage == Stage.Ongoing, "The project must be ongoing");
         require(block.timestamp > deadline, "The project's duration has not ended");
+        _expire();
+    }
+
+    function _expire() private {
         stage = Stage.Closed;
         emit DurationExpired(contractor);
         emit ProjectClosed(msg.sender);
@@ -373,6 +380,26 @@ abstract contract ProjectBase is Initializable {
         }
     }
 
+    // Brings the project to where the clock already put it. Every step here is one anyone could have
+    // taken (closeExpired, closeReview, arbitrationPeriodExpired, finalizeArbitration), so nothing that
+    // happens next (a withdrawal, the DAO's veto or overrule) depends on whether somebody took it first.
+    function _advance() private {
+        if (stage == Stage.Ongoing) {
+            if (block.timestamp > deadline) _expire();
+        } else if (stage == Stage.Review) {
+            _advanceReview();
+        } else if (heldByDao()) {
+            return; // a registered DAO proposal holds the timeout close and the finalization
+        } else if (stage == Stage.Dispute) {
+            if (block.timestamp > arbitrationDeadline) _timeOut();
+        } else if (stage == Stage.Appealable) {
+            if (block.timestamp > appealEnds) {
+                _finalizeDispute(originalDisputeResolution, originalRulingHash);
+                emit ArbitrationFinalized(msg.sender);
+            }
+        }
+    }
+
     /// Anyone, once the dispute window has closed: gives the contractor the undisputed shares, and
     /// closes the project if nothing was disputed or the contractor let the time to contest pass
     function closeReview() public {
@@ -422,16 +449,24 @@ abstract contract ProjectBase is Initializable {
         require(stage == Stage.Dispute, "Project must be in dispute stage");
         require(block.timestamp > arbitrationDeadline, "Arbitration period has not expired yet");
         require(!heldByDao(), "A DAO proposal about this project is pending");
+        _timeOut();
+    }
+
+    function _timeOut() private {
         stage = Stage.Closed;
         emit ProjectClosed(msg.sender);
         _pay(contractor, contractorDeposit);
     }
 
     // Appeals happen on the DAO side: an overrule proposal calls this when it executes, within the
-    // appeal window or, once registered in time, whenever it passes. A silent arbiter can be
-    // overruled once the dispute has gone unruled for the appeal period.
+    // appeal window or, once registered in time, while its hold lasts. A silent arbiter can be
+    // overruled once the dispute has gone unruled for the appeal period, until the arbitration
+    // deadline (or the end of a hold registered before it). A ruling the appeal period has made
+    // final, or a dispute the arbiter's timeout has ended, is past overruling: the project is
+    // advanced first, and the overrule then finds it closed.
     function daoOverrule(uint256 percent, string memory rulingHash) public {
         require(msg.sender == daoTimelock, "Only the DAO Timelock can overrule");
+        _advance();
         require(
             (stage == Stage.Appealable && (block.timestamp <= appealEnds || overruleFiled)) ||
             (stage == Stage.Dispute && block.timestamp > disputeStarted + terms.appealPeriod),
@@ -471,7 +506,7 @@ abstract contract ProjectBase is Initializable {
                 _payWithFees(arbiter, fee, false);
             } else {
                 // The arbiter didn't rule: the fee goes to the DAO, which ruled in their place
-                _send(IGovernedEconomy(address(economy)).registryAddress(), fee);
+                _pay(IGovernedEconomy(address(economy)).registryAddress(), fee);
             }
         }
         _pay(contractor, (contractorDeposit * percent) / 100);
@@ -483,9 +518,10 @@ abstract contract ProjectBase is Initializable {
 
     // Holds this project for a live DAO proposal that vetoes or overrules it. Anyone can register one
     // (the indexer does on ProposalCreated), but only inside a window: while Pending until the
-    // cooling-off ends, holding signing; in Review until the dispute window ends, holding the payout of
-    // the undisputed shares; in Dispute until the arbitration deadline, holding the timeout close; in
-    // Appealable until appealEnds, holding finalization. The project keeps one timestamp, the latest
+    // cooling-off ends, holding signing; while Ongoing until the deadline and in Review until the
+    // dispute window ends, holding the payout of the undisputed shares (a proposal made while the work
+    // is under way must not lose to a declaration and a short window); in Dispute until the arbitration
+    // deadline, holding the timeout close; in Appealable until appealEnds, holding finalization. The project keeps one timestamp, the latest
     // moment a registered proposal could land, so filing many costs the DAO nothing extra and none can
     // hold past its own lifecycle. A registered overrule lands even after the appeal window.
     function registerDaoProposal(
@@ -495,6 +531,7 @@ abstract contract ProjectBase is Initializable {
         bytes32 descriptionHash
     ) external {
         uint windowEnds = stage == Stage.Pending ? coolingOffPeriodEnds
+            : stage == Stage.Ongoing ? deadline
             : stage == Stage.Review ? reviewEnds
             : stage == Stage.Dispute ? arbitrationDeadline
             : stage == Stage.Appealable ? appealEnds : 0;
@@ -516,34 +553,36 @@ abstract contract ProjectBase is Initializable {
     /// The DAO closes the project, at any time before it closes by itself. Backers get back what the
     /// project still holds for them, less the platform fee: everything before the dispute window has
     /// closed, and the disputed shares after it (the undisputed ones are the contractor's by then).
-    /// Deposits go back in full to both sides.
+    /// Deposits go back in full to both sides. A project that has run its course by the clock (its
+    /// duration ended, its disputes conceded, its arbiter timed out, its ruling past appeal) has closed
+    /// by itself, whether or not anyone has called it since: the veto does nothing.
     function daoVeto() public {
         require(msg.sender == daoTimelock, "Only the DAO Timelock can veto a project.");
-        _advanceReview();
+        _advance();
         if (stage == Stage.Closed) return; // closed already, or it had run its course by the time this landed
-        // Before the parties are named there are no fixed terms yet: the fee is the current one
-        vetoFeeBps = stage == Stage.Open ? IGovernedEconomy(address(economy)).platformFeeBps() : terms.platformFeeBps;
+        vetoFeeBps = terms.platformFeeBps;
         stage = Stage.Closed;
         disputeResolution = 0;
         // The platform fee on the refund goes to the treasury, so a vetoed project still costs something
         uint refunded = (immediateReleased == 0 ? totalImmediate : 0) + (reviewSettled ? totalDisputed : totalLocked);
         uint fee = refunded * vetoFeeBps / 10000;
-        if (fee > 0) _send(IGovernedEconomy(address(economy)).registryAddress(), fee);
+        _pay(IGovernedEconomy(address(economy)).registryAddress(), fee);
         _pay(contractor, contractorDeposit);
         emit VetoedByDao(msg.sender);
     }
 
     // ----- Payouts -----
 
-    // Every payout that accrues reputation pays the platform fee to the treasury first.
+    // Every payout that accrues reputation pays the platform fee to the treasury first. The fee rounds
+    // up, so no payout is small enough to accrue reputation for nothing.
     // Returns the amount the payee actually received.
     function _payWithFees(address payee, uint amount, bool withAuthorFee) private returns (uint) {
-        uint platformFee = (amount * terms.platformFeeBps) / 10000;
+        uint platformFee = (amount * terms.platformFeeBps + 9999) / 10000;
         uint remainder = amount - platformFee;
         uint authorFee = withAuthorFee ? (remainder * terms.authorFeeBps) / 10000 : 0;
         uint net = remainder - authorFee;
 
-        if (platformFee > 0) _send(IGovernedEconomy(address(economy)).registryAddress(), platformFee);
+        _pay(IGovernedEconomy(address(economy)).registryAddress(), platformFee);
         if (authorFee > 0) {
             economy.updateEarnings(author, authorFee, _currency());
             _pay(author, authorFee);
@@ -562,18 +601,24 @@ abstract contract ProjectBase is Initializable {
 
     /// What this project couldn't pay the sender when it was due
     function claimOwed() external {
-        uint amount = owed[msg.sender];
+        payOwed(msg.sender);
+    }
+
+    /// Anyone can send a payee what the project owes it: a payee that can't call (the DAO's treasury)
+    /// is paid once it can be
+    function payOwed(address payee) public {
+        uint amount = owed[payee];
         require(amount > 0, "Nothing owed");
-        owed[msg.sender] = 0;
-        _send(msg.sender, amount);
-        emit OwedClaimed(msg.sender, amount);
+        owed[payee] = 0;
+        _send(payee, amount);
+        emit OwedClaimed(payee, amount);
     }
 
     /// The contractor takes what is theirs so far: the undisputed shares once the dispute window has
     /// closed, and their part of the disputed ones once those are ruled on
     function withdrawAsContractor() public {
         require(msg.sender == contractor, "Only the contractor can withdraw.");
-        _advanceReview();
+        _advance();
 
         uint256 amountToPay = availableToContractor;
         require(amountToPay > 0, "Nothing to withdraw");
@@ -616,7 +661,7 @@ abstract contract ProjectBase is Initializable {
     }
 
     function withdrawAsContributor() public {
-        _advanceReview();
+        _advance();
         require(stage == Stage.Open || stage == Stage.Pending || stage == Stage.Closed, "Withdrawals only allowed when the project is open, pending or closed.");
 
         Contribution memory contrib = contributions[msg.sender];

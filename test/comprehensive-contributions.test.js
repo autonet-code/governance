@@ -24,7 +24,7 @@ describe("Comprehensive Contribution & Withdrawal Tests", function () {
     const PROJECT_THRESHOLD = ethers.parseEther("1000");
 
     const sum = (xs) => xs.reduce((a, b) => a + b, 0n);
-    const platformFee = (x) => (x * PLATFORM_FEE_BPS) / 10000n;
+    const platformFee = (x) => (x * PLATFORM_FEE_BPS + 9999n) / 10000n; // rounds up
     const authorFee = (x) => ((x - platformFee(x)) * AUTHOR_FEE_BPS) / 10000n;
     // What the contractor receives of a payout of x
     const net = (x) => x - platformFee(x) - authorFee(x);

@@ -177,7 +177,8 @@ It calls the `ProposalLifecycle` library (`contracts/ProposalLifecycle.sol`), wh
 | `createERC20Project(..., string description, address tokenAddress, uint duration)` | same | ERC20 clone |
 | `updateEarnings`, `updateSpendings`, `registerBacker`, `registerProjectRoles` | project clones only (`isProjectContract`) | |
 | `getUser(address) view` | anyone | Earnings, spendings (recorded plus `spentBy` on the projects backed), role lists |
-| `ledgerOf(address) view` | anyone | Earnings and spendings only (what the REP claim reads) |
+| `ledgerOf(address) view` | anyone | Earnings and spendings per token |
+| `earningsOf(address) view`, `recordedSpendingsOf(address) view`, `backedCount(address) view`, `backedSpendings(address, uint start, uint count) view` | anyone | What the REP claim reads: earnings per token, and spending project by project, in ranges |
 | `getConfig() view`, `getNumberOfProjects() view` | anyone | |
 | `withdrawNative()`, `withdrawTokens(address)` | timelock | Sweep stray funds to the Registry |
 
@@ -190,12 +191,16 @@ It calls the `ProposalLifecycle` library (`contracts/ProposalLifecycle.sol`), wh
 ```solidity
 function initialize(address _economy, address _repToken, address payable _registry) external initializer
 function claim() external returns (uint256 amount)
+function claimRange(uint256 start, uint256 count) external returns (uint256 amount)  // spending on backed projects [start, start + count)
 function claimable(address user) external view returns (uint256 amount)
+function claimableRange(address user, uint256 start, uint256 count) public view returns (uint256 amount)
 mapping(address => mapping(address => uint256)) public claimedEarnings;   // [user][token]
-mapping(address => mapping(address => uint256)) public claimedSpendings;  // [user][token]
+mapping(address => mapping(address => uint256)) public claimedOnProject;  // [user][project]
+mapping(address => mapping(address => uint256)) public claimedRecorded;   // [user][token], spending written to the ledger directly
+mapping(address => mapping(address => uint256)) public claimedSpendings;  // [user][token], total spending claimed, for display
 ```
 
-`claim()` reads `Economy.ledgerOf(msg.sender)` and mints REP (`RepToken.mint`) for the unclaimed delta of earnings and spendings per token, priced by the Registry key `jurisdiction.economy.parity.<token>` (constitutional):
+`claim()` reads the caller's earnings per token (`Economy.earningsOf`) and their spending on each project they backed (`Economy.backedSpendings`), and mints REP (`RepToken.mint`) for the unclaimed delta of each, priced by the Registry key `jurisdiction.economy.parity.<token>` (constitutional):
 
 ```
 rep = amount * parity / 1e18        (PARITY_ONE = 1e18; missing or 0 parity = no REP)
@@ -239,21 +244,23 @@ bool public feeCharged;             // a ruling divided the arbiter fee
 | `closeReview()` | anyone | Review, once `reviewOver()` | Credits the undisputed shares to the contractor (`UndisputedReleased`); closes if nothing was disputed, or after `contestDeadline` (`DisputeUncontested`) |
 | `contest()` payable | contractor | Review, once `reviewOver()`, until `contestDeadline` | Deposit `arbitrationFee`; Dispute; `arbitrationDeadline = now + arbitrationTimeout`. Emits `DisputeContested`, `ProjectDisputed` |
 | `arbitrate(uint256 percent, string rulingHash)` | arbiter | Dispute, until `arbitrationDeadline` | Opens the appeal window (`appealEnds = now + appealPeriod`) |
-| `registerDaoProposal(address[] targets, uint256[] values, bytes[] calldatas, bytes32 descriptionHash)` | anyone | Pending until `coolingOffPeriodEnds`, Review until `reviewEnds`, Dispute until `arbitrationDeadline`, Appealable until `appealEnds` | Checks via `governor.hashProposal` that the proposal is live and calls `daoVeto` or `daoOverrule` on this project; raises `heldUntil`. Emits `DaoProposalRegistered(proposalId, overrule, heldUntil)` |
-| `daoOverrule(uint256 percent, string rulingHash)` | timelock | Appealable inside the window (or later if an overrule was registered in Dispute or Appealable: `overruleFiled`), or Dispute after `appealPeriod` | |
+| `registerDaoProposal(address[] targets, uint256[] values, bytes[] calldatas, bytes32 descriptionHash)` | anyone | Pending until `coolingOffPeriodEnds`, Ongoing until `deadline`, Review until `reviewEnds`, Dispute until `arbitrationDeadline`, Appealable until `appealEnds` | Checks via `governor.hashProposal` that the proposal is live and calls `daoVeto` or `daoOverrule` on this project; raises `heldUntil`. Emits `DaoProposalRegistered(proposalId, overrule, heldUntil)` |
+| `daoOverrule(uint256 percent, string rulingHash)` | timelock | Appealable inside the window (or later, while the hold of an overrule registered in Dispute or Appealable lasts: `overruleFiled`), or Dispute after `appealPeriod` and until `arbitrationDeadline` (or while a hold lasts) | Advances the project by the clock first, so a ruling past appeal or a timed-out dispute is found closed |
 | `finalizeArbitration()` | anyone | Appealable after window, not held | |
 | `arbitrationPeriodExpired()` | anyone | Dispute after `arbitrationDeadline`, not held | Closes: disputed shares and both sides' deposits go back |
 | `daoVeto()` | timelock | any but Closed | Refund of what the project still holds for backers (everything before the dispute window has closed, the disputed shares after it; immediate if unsigned), less the platform fee, which goes to the Registry at once (`vetoFeeBps`); deposits back in full. Does nothing once the project has run its course by the clock |
 | `withdrawAsContractor()` | contractor | once `availableToContractor > 0` | Pays with fees; settles the window on the way in if it has closed |
 | `withdrawAsContributor()` | backer | Open, Pending, Closed | Full refund pre-signing; settlement once after close (contribution and deposit); closes an uncontested project on the way in |
-| `claimOwed()` | a payee the project couldn't pay | any | Pays `owed[payee]` |
+| `claimOwed()`, `payOwed(address payee)` | a payee the project couldn't pay; anyone | any | Pays `owed[payee]` to the payee |
 | `sweepOrphanedTokens(address)` | timelock | any | ERC20Project only; sends the balance above `escrowed` to the Registry |
 | `spentBy(address) view`, `getProjectDetails() view` | anyone | | |
 | `heldByDao() view`, `heldUntil() view` | anyone | | Whether a hold is in force; when it ends |
 
 Holds (`contracts/DaoProposalHold.sol`): until `heldUntil`, `signContract`, `finalizeArbitration` and `arbitrationPeriodExpired` revert with "A DAO proposal about this project is pending", and `reviewOver()` stays false, so the undisputed shares aren't paid and the contractor can't contest yet. Registration needs the proposal live (Pending or Active, Succeeded until `proposalDeadline + GRACE`, Queued until `eta + GRACE`; `GRACE = 1 days`) and sets `heldUntil` to at least `proposalDeadline + GRACE + minDelay + GRACE`, or `eta + GRACE` once queued. ToolBond has the same per round: `registerDaoProposal(bytes32 digest, uint256 epoch, ...)` while Cooling and until `appealEnds`, for a proposal calling `daoOverrule(digest, epoch, harm)` on it, and `heldUntil(digest, epoch)`. The indexer registers proposals on `ProposalCreated` (`INDEXER_RELAYER_KEY`, gas only); anyone can if it is down.
 
-Fees on every reputation-accruing payout (`_payWithFees`): platform fee to the Registry first, then author fee (contractor payouts only), then the net to the payee; author and payee earnings are recorded in the Economy. Arbiter payouts pay the platform fee but no author fee. If the arbiter never ruled, the fee goes to the Registry. The fees are the project's own (`terms`), not the Economy's current ones.
+Fees on every reputation-accruing payout (`_payWithFees`): platform fee to the Registry first, then author fee (contractor payouts only), then the net to the payee; author and payee earnings are recorded in the Economy. Arbiter payouts pay the platform fee but no author fee. If the arbiter never ruled, the fee goes to the Registry. The fees are the project's own (`terms`), not the Economy's current ones. The platform fee rounds up. A payment the Registry can't receive is credited to `owed` like any other payee's.
+
+`withdrawAsContractor`, `withdrawAsContributor`, `daoVeto` and `daoOverrule` first advance the project to where the clock already put it (`closeExpired`, `closeReview`, `arbitrationPeriodExpired` or `finalizeArbitration`, when anyone could call it), so no outcome depends on who called first.
 
 A ruling of `percent` gives the contractor `totalDisputed * percent / 100`, each disputing backer `locked * (100 - percent) / 100` and `deposit * (100 - percent) / 100`, and the contractor `contractorDeposit * percent / 100` back; every division rounds down.
 

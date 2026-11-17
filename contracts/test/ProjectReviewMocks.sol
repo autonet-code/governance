@@ -107,3 +107,23 @@ contract ZeroRevertToken is ERC20 {
         super._update(from, to, v);
     }
 }
+
+/// Refuses transfers to the addresses on its blocklist, as some stablecoins do
+contract BlocklistToken is ERC20 {
+    mapping(address => bool) public blocked;
+
+    constructor() ERC20("Block", "BLOCK") {}
+
+    function mint(address to, uint256 v) external {
+        _mint(to, v);
+    }
+
+    function setBlocked(address who, bool b) external {
+        blocked[who] = b;
+    }
+
+    function _update(address from, address to, uint256 v) internal override {
+        require(!blocked[to], "blocked");
+        super._update(from, to, v);
+    }
+}

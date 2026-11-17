@@ -70,23 +70,23 @@ If the contractor and arbiter are both passed to `createProject`, the project st
 | `closeReview()` | Anyone | Review, after `reviewEnds`, not held | Gives the contractor the undisputed shares; closes if nothing was disputed, or if `contestDeadline` has passed with no contest (`DisputeUncontested`) |
 | `contest()` | Contractor | Review, after `reviewEnds`, not held, until `contestDeadline` | Takes the contractor's deposit, equal to the disputing backers' deposits together; moves to Dispute |
 | `arbitrate(percent, rulingHash)` | Arbiter | Dispute, until `arbitrationDeadline` | Records ruling, opens the appeal window (`appealPeriod`), moves to Appealable. After the deadline the arbiter can't rule, even while a DAO proposal holds the timeout close |
-| `registerDaoProposal(targets, values, calldatas, descriptionHash)` | Anyone (the indexer does it on `ProposalCreated`) | Pending until cooling-off ends, Review until `reviewEnds`, Dispute until `arbitrationDeadline`, Appealable until `appealEnds` | Registers a live proposal that calls `daoVeto` or `daoOverrule` on this project, so it holds (see [DAO proposal holds](#dao-proposal-holds)) |
-| `daoOverrule(percent, rulingHash)` | Timelock (an executed proposal) | Appealable inside the window (or after it, once an overrule was registered in time), or Dispute once `appealPeriod` has passed with no ruling | Finalizes with the DAO's percentage |
+| `registerDaoProposal(targets, values, calldatas, descriptionHash)` | Anyone (the indexer does it on `ProposalCreated`) | Pending until cooling-off ends, Ongoing until `deadline`, Review until `reviewEnds`, Dispute until `arbitrationDeadline`, Appealable until `appealEnds` | Registers a live proposal that calls `daoVeto` or `daoOverrule` on this project, so it holds (see [DAO proposal holds](#dao-proposal-holds)) |
+| `daoOverrule(percent, rulingHash)` | Timelock (an executed proposal) | Appealable inside the window (or after it, while the hold of an overrule registered in time lasts), or Dispute once `appealPeriod` has passed with no ruling, until `arbitrationDeadline` (or while a hold registered before it lasts) | Finalizes with the DAO's percentage |
 | `finalizeArbitration()` | Anyone | Appealable, after window, not held | Finalizes with the arbiter's ruling |
 | `arbitrationPeriodExpired()` | Anyone | Dispute, strictly after `arbitrationDeadline`, not held | Closes: disputed shares and both sides' deposits go back, no arbiter fee |
 | `daoVeto()` | Timelock | Any but Closed | Closes; backers get back what the project still holds for them, less the platform fee (see [Vetoes](#vetoes)) |
 | `withdrawAsContractor()` | Contractor | Any, once something is theirs | Pays `availableToContractor` through the fee path: the undisputed shares once the dispute window has closed, their part of the disputed ones once ruled |
 | `withdrawAsContributor()` | Backer | Closed | Pays the backer's exit amount once (`contributorSettled`): what comes back of their contribution and of their deposit |
-| `claimOwed()` | A payee the project couldn't pay | Any | Pays out `owed[payee]` |
+| `claimOwed()` / `payOwed(payee)` | A payee the project couldn't pay / anyone, for a payee | Any | Pays out `owed[payee]` to the payee |
 | `sweepOrphanedTokens(token)` | Timelock | Any (ERC20Project only) | Sends tokens above `escrowed` (what the project still owes) to the Registry |
 
-The steps the clock decides need nobody's permission and no particular caller. `closeReview()` exists so anyone can bring the project to where the clock already put it, and `withdrawAsContractor`, `withdrawAsContributor` and `daoVeto` do the same on their way in: a contractor withdrawing after the window settles it, a disputing backer withdrawing after the contest deadline closes the project, and a veto that lands after the project has run its course does nothing.
+**The steps the clock decides.** Four steps need nobody's permission and no particular caller, because the clock alone decides them: `closeExpired()` once the duration has ended, `closeReview()` once the dispute window has closed, `arbitrationPeriodExpired()` once the arbiter's time has run out, and `finalizeArbitration()` once a ruling is past its appeal period (the last two only while no DAO proposal holds them). What happens next never depends on whether somebody took the step: `withdrawAsContractor`, `withdrawAsContributor`, `daoVeto` and `daoOverrule` first bring the project to where the clock already put it. A contractor withdrawing after the window settles it, a backer withdrawing after the duration ended closes the project, and a veto or an overrule that lands on a project that has run its course by the clock finds it closed (`test/project-clock.test.js`).
 
 ### Terms
 
 When the parties are named (`setParties`, or creation with both), the project copies the jurisdiction's settings and keeps them: `terms()` returns `platformFeeBps`, `authorFeeBps`, `arbitrationFeeBps`, `disputeWindow`, `contestWindow`, `arbitrationTimeout`, `appealPeriod` and the `duration` the author set. Everything the project does afterwards uses these, and `TermsFixed` announces them. A vote that changes a setting applies to projects whose parties are named afterwards, never to money already committed under the old value: the cooling-off is where backers examine the contractor, the arbiter and these terms, so what they examined is what the project runs on.
 
-Two things are read live. `maxImmediateBps` is checked when a backer funds (the portion is the backer's own choice). A veto of a project still in Open, which has no terms yet, takes the current platform fee.
+One setting is read live: `maxImmediateBps`, checked when a backer funds (the portion is the backer's own choice). A project still in Open has no terms yet, but it carries the platform fee of its creation, which is all a veto can take from it: a vote can't raise the fee and veto an open project at the new rate.
 
 `duration` is the author's to set, per project: how long after signing the contractor has to declare the work done (`deadline`). It must be above zero; the only upper limit is technical (`MAX_DURATION`, 100 years), since backers accept the duration like every other term by staying through the cooling-off.
 
@@ -103,13 +103,14 @@ A project waits for its DAO (`contracts/DaoProposalHold.sol`). `registerDaoPropo
 | Stage | Window | Holds |
 |-------|--------|-------|
 | Pending | until `coolingOffPeriodEnds` | `signContract` |
+| Ongoing | until `deadline` | nothing yet: the hold carries into Review, so a veto proposed while the work is under way isn't beaten by a declaration and a short dispute window |
 | Review | until `reviewEnds` | the payout of the undisputed shares (`closeReview`, `contest`, and the contractor's and backers' withdrawals); `contestDeadline` moves with it |
 | Dispute | until `arbitrationDeadline` | `arbitrationPeriodExpired` |
 | Appealable | until `appealEnds` | `finalizeArbitration` |
 
 In any other stage it reverts ("Nothing to hold in this stage"), and after the window too ("The window to hold this project has closed"). A veto still lands at any time before the project closes; only a veto registered in time holds signing or the payout. A dispute window is usually shorter than a proposal's lifecycle, so without the hold a veto could never land before the undisputed shares are paid.
 
-The project keeps one timestamp, `heldUntil`: the latest moment any registered proposal could land, taken from the proposal itself at registration. For a proposal not yet queued it is `proposalDeadline + GRACE + timelock minDelay + GRACE`; for a queued one, `eta + GRACE` (`GRACE = 1 day`). Registering again, or registering more proposals, only ever raises it to the latest. The held calls revert with "A DAO proposal about this project is pending" until `block.timestamp > heldUntil`. The hold doesn't end early when a proposal fails: once anyone files, the project waits the full time. That is the accepted cost of keeping no list, so no number of filings can block a real appeal or cost gas to check. A registered overrule (in Dispute or Appealable) lands even after the appeal window (`overruleFiled`). It emits `DaoProposalRegistered(proposalId, overrule, heldUntil)`; `heldByDao()` and `heldUntil()` expose the state.
+The project keeps one timestamp, `heldUntil`: the latest moment any registered proposal could land, taken from the proposal itself at registration. For a proposal not yet queued it is `proposalDeadline + GRACE + timelock minDelay + GRACE`; for a queued one, `eta + GRACE` (`GRACE = 1 day`). Registering again, or registering more proposals, only ever raises it to the latest. The held calls revert with "A DAO proposal about this project is pending" until `block.timestamp > heldUntil`. The hold doesn't end early when a proposal fails: once anyone files, the project waits the full time. That is the accepted cost of keeping no list, so no number of filings can block a real appeal or cost gas to check. A registered overrule (in Dispute or Appealable) lands even after the appeal window, while its hold lasts (`overruleFiled`); once the hold has ended the ruling is final by the clock. It emits `DaoProposalRegistered(proposalId, overrule, heldUntil)`; `heldByDao()` and `heldUntil()` expose the state.
 
 The indexer registers these proposals when it sees `ProposalCreated`, paying gas from `INDEXER_RELAYER_KEY` (on localhost, hardhat's public account #9). If the indexer is down, anyone can register.
 
@@ -156,7 +157,7 @@ The appeal flow lives entirely in the DAO: a member creates a Governor proposal 
 | Open or Pending | everything, immediate portions included | nothing was paid |
 | Ongoing, or Review before the window has closed | every locked share | keeps the immediate portions paid at signing |
 | After the window has closed (contest pending, Dispute, Appealable) | the disputed shares | keeps the undisputed shares, which were theirs when the window closed |
-| After the project has run its course by the clock | nothing changes | the veto does nothing |
+| After the project has run its course by the clock (its duration ended, its disputes conceded, its arbiter timed out, its ruling past appeal) | what that outcome gives them, with no fee | the veto does nothing |
 
 Deposits go back in full to both sides, and an arbiter who had ruled is not paid. A veto proposal registered during the dispute window holds the payout until it could last land, so it lands before anything is paid. `daoVeto()` on a project that has already closed does nothing, so a proposal that vetoes several projects still lands on the ones that are open.
 
@@ -167,7 +168,7 @@ Deposits go back in full to both sides, and an arbiter who had ruled is not paid
 Every payout that accrues reputation goes through `_payWithFees(payee, amount, withAuthorFee)`:
 
 ```
-platformFee = amount * platformFeeBps / 10000            -> Registry (treasury)
+platformFee = amount * platformFeeBps / 10000, rounded up -> Registry (treasury)
 authorFee   = (amount - platformFee) * authorFeeBps / 10000 -> author   (contractor payouts only)
 net         = amount - platformFee - authorFee           -> payee
 ```
@@ -179,7 +180,7 @@ net         = amount - platformFee - authorFee           -> payee
 | Arbiter fee to arbiter | yes | no | arbiter (net) |
 | Backer refunds, deposits returned, a fee the DAO ruled for | no | no | none |
 
-The platform fee floor is `MIN_PLATFORM_FEE_BPS = 100` (1%), ceiling 50%. Since every REP-earning payout pays it, the floor is the minimum price of REP and makes wash trading (fund yourself, declare and be paid) cost real money (`test/security.test.js`). It also takes time: a project that pays its own backer can't close before the dispute window has passed. Platform fees are sent straight to the Registry; `Economy.withdrawNative()` / `withdrawTokens()` (Timelock only) just sweep anything sent to the Economy itself into the Registry.
+The platform fee floor is `MIN_PLATFORM_FEE_BPS = 100` (1%), ceiling 50%. The fee rounds up, so no payout is too small to pay one. Since every REP-earning payout pays it, the floor is the minimum price of REP and makes wash trading (fund yourself, declare and be paid) cost real money (`test/security.test.js`). It also takes time: a project that pays its own backer can't close before the dispute window has passed. Platform fees are sent straight to the Registry; `Economy.withdrawNative()` / `withdrawTokens()` (Timelock only) just sweep anything sent to the Economy itself into the Registry.
 
 ### Outcomes for locked funds
 
@@ -223,7 +224,7 @@ The Economy keeps the ledger; `EconomyRepClaim` mints REP from it as a RepToken 
 - Earnings: each project calls `economy.updateEarnings(payee, net, token)` for the contractor's net, the author fee, and the arbiter's net. Token is `NATIVE_CURRENCY` (`0xEeee...EEeE`) for native projects.
 - Spending: projects call `registerBacker(backer)` on a backer's first contribution, which adds the project to `projectsAsBacker[backer]` once. `projectToken[project]` records its payment token. Each project exposes `spentBy(backer)`: the contribution that didn't come back plus the deposit that didn't, once the backer's share is settled (0 before). For a backer who didn't dispute that is when the dispute window closes; for one who did, when the project closes. `Economy.getUser()` sums `spentBy` over all backed projects per token, so spending accrues without the backer withdrawing, and withdrawing (`contributorSettled`) does not double count. A backer who withdraws before signing spends 0.
 - The legacy `updateSpendings` callback and `spendings` mapping remain and are included in `getUser()`, but current projects do not call them.
-- Claiming: `EconomyRepClaim.claim()` reads `ledgerOf(msg.sender)` (the token amounts only, so no number of projects naming someone can make their claim unaffordable) and mints `amount * parity / 1e18` for each token's unclaimed delta, where parity is the Registry value `jurisdiction.economy.parity.<lowercase token address>` (constitutional to change; the vault reads its own `jurisdiction.parity.<token>`). No parity set means no REP for that token. Watermarks are `claimedEarnings[user][token]` and `claimedSpendings[user][token]` on the claim contract, so each earning and spending counts once per Economy; `claimable(user)` previews. Emits `ReputationClaimedFromEconomy(user, amount)`. See [registry-settings.md](registry-settings.md).
+- Claiming: `EconomyRepClaim.claim()` reads the caller's earnings per token (`earningsOf`, so no number of projects naming someone can make their claim unaffordable) and their spending project by project (`backedSpendings`), and mints `amount * parity / 1e18` for each unclaimed delta, where parity is the Registry value `jurisdiction.economy.parity.<lowercase token address>` (constitutional to change; the vault reads its own `jurisdiction.parity.<token>`). No parity set means no REP for that token. Watermarks are `claimedEarnings[user][token]` and `claimedOnProject[user][project]` on the claim contract, so each earning and spending counts once per Economy (`claimedSpendings[user][token]` totals the spending claimed per token); `claimable(user)` previews. Every backed project is read on each claim, so a member who backed more projects than one transaction can read claims with `claimRange(start, count)` over `Economy.backedCount(user)` (`claimableRange` previews); earnings are counted with every claim. Emits `ReputationClaimedFromEconomy(user, amount)`. See [registry-settings.md](registry-settings.md).
 
 What a backer spends includes immediate funds paid out and the part of their deposit a ruling took; refunds are excluded.
 
@@ -264,7 +265,7 @@ createERC20Project(name, contractor, arbiter, termsHash, repo, description, toke
 
 A project fixes the fees and periods when its parties are named (see [Terms](#terms)), so these setters reach the projects that come after. Every period is at most `MAX_PERIOD`, so no timestamp plus a period can overflow.
 
-**Payments that fail.** A project never lets a third party block a payout by refusing payment. The author's fee and the arbiter's fee (and the contractor's or a payee's share, when it isn't the caller) are sent with a gas limit (native) or as a try-transfer (ERC20); if the send fails (a contract that rejects payment, a blocklisted address), the amount is credited to `owed[payee]` and the payee takes it later with `claimOwed()`. Payments to the treasury are not credited this way.
+**Payments that fail.** A project never lets a third party block a payout by refusing payment. The author's fee and the arbiter's fee (and the contractor's or a payee's share, when it isn't the caller) are sent with a gas limit (native) or as a try-transfer (ERC20); if the send fails (a contract that rejects payment, a blocklisted address), the amount is credited to `owed[payee]` and the payee takes it later with `claimOwed()`. The treasury is paid the same way, so a treasury that can't be paid (a token that blocklists it) never holds the parties' money; anyone can send it what it is owed with `payOwed(treasury)`. `setDaoAddresses` refuses a zero treasury.
 
 **Tokens.** An ERC20 project accepts only tokens that deliver exactly the amount transferred: a token that charges a fee on transfer is refused wherever the project takes money (funding and deposits) ("Tokens that charge a fee on transfer are not supported"), since escrow must hold exactly what it owes. Zero-value transfers are skipped, for tokens that refuse them.
 
@@ -285,11 +286,14 @@ Projects: `SetParties`, `TermsFixed(platformFeeBps, authorFeeBps, arbitrationFee
 | File | Covers |
 |------|--------|
 | `test/project-sequence.test.js` | The sequence after signing, for both project types: declaring, the maximum duration, the dispute window, contesting and conceding, rulings at several splits, one backer deciding only their own share, terms fixed when the parties are named, vetoes at each point |
+| `test/project-clock.test.js` | The steps the clock decides: a veto, an overrule or a withdrawal finds the project in the same place whether or not anyone took the step first |
+| `test/project-solvency.test.js` | Every path to Closed with random backers, amounts and fees (fixed seeds): each backer gets exactly their part, every withdrawal succeeds in any order, only rounding dust stays |
+| `test/project-ledger.test.js` | The ledger against the money that moved on every path: spending equals loss and never goes down, earnings equal receipts, nothing is created |
 | `test/project-lifecycle.test.js` | Happy path (ERC20), dispute path (native), a dispute deciding one backer's share only, `projectThreshold` |
 | `test/arbitration-accounting.test.js` | Every outcome's payouts, immediate release with disputes, multiple backers, zero leftover balance |
 | `test/appeals.test.js` | Direct DAO overrule, finalize after window, late and early overrule rejected, silent-arbiter ruling, `receive()`, ERC20 sweep before and after payouts, refund of anything sent above a deposit |
 | `test/backer-spending.test.js` | `spentBy`, no double counting, reimburse, pre-signing veto refund, one listing per backed project |
 | `test/economy-rep-claim.test.js` | EconomyRepClaim: first claim, no double claim, incremental claims, earnings plus spendings, parity changes |
 | `test/dao-proposal-hold.test.js` | Registered veto holds signing, a veto registered in the dispute window holds the payout, grace for unqueued proposals, overrule holds finalization and lands after the window, rejected registrations, cooling-off minimum |
-| `test/projects-guards.test.js` | Payees that refuse payment (arbiter, author, contractor), tokens that call back or charge a fee, period bounds, locked implementations, the REP claim's cost and pauses |
+| `test/projects-guards.test.js` | Payees that refuse payment (arbiter, author, contractor, the treasury), tokens that call back or charge a fee, period bounds, locked implementations, the REP claim's cost, ranges and pauses, the fee rounding up |
 | `test/security.test.js` | Factory binding, court and tool appeal-window floor, platform fee floor, wash-trading cost |

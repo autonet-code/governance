@@ -10,7 +10,8 @@ const DURATION = 30 * DAY;
 const Stage = { Open: 0n, Pending: 1n, Ongoing: 2n, Review: 3n, Dispute: 4n, Appealable: 5n, Closed: 6n };
 
 /// An Economy on its own, the way the unit tests use one: signers stand in for the DAO's timelock,
-/// treasury (`registry`) and governor. Cooling-off 0 unless asked, so a test signs without waiting.
+/// treasury (`registry`, or the address passed as `o.registry`) and governor. Cooling-off 0 unless
+/// asked, so a test signs without waiting.
 async function economyFixture(o = {}) {
     const [deployer, timelock, registry, governor] = await ethers.getSigners();
     const nativeImpl = await (await ethers.getContractFactory("NativeProject")).deploy();
@@ -25,7 +26,7 @@ async function economyFixture(o = {}) {
     await economy.setContestWindow(o.contestWindow ?? 3 * DAY);
     if (o.platformFeeBps !== undefined) await economy.setPlatformFee(o.platformFeeBps);
     if (o.authorFeeBps !== undefined) await economy.setAuthorFee(o.authorFeeBps);
-    await economy.setDaoAddresses(timelock.address, registry.address, governor.address, await rep.getAddress());
+    await economy.setDaoAddresses(timelock.address, o.registry ?? registry.address, governor.address, await rep.getAddress());
     return { economy, token, rep, deployer, timelock, registry, governor, nativeImpl, erc20Impl };
 }
 

@@ -111,7 +111,83 @@ describe("Projects guards", function () {
         });
     });
 
+    describe("a treasury that can't be paid", function () {
+        // Every payout pays the treasury first. A treasury the token refuses to pay (a blocklisted
+        // address) or that rejects native currency must not hold the parties' money: its fees are owed
+        // to it, and anyone can send them once it can be paid.
+        async function ruled(p, token) {
+            await P.fund(p, backer, E(100));
+            await P.sign(p, contractor);
+            await P.toDispute(p, contractor, [backer]);
+            await p.connect(arbiter).arbitrate(50, "ruling");
+            await time.increaseTo((await p.appealEnds()) + 1n);
+        }
+
+        it("ERC20: the ruling, the payouts and the refunds go through, and the fees wait for the treasury", async function () {
+            const tok = await (await ethers.getContractFactory("BlocklistToken")).deploy();
+            const p = await erc20(tok);
+            const treasury = await registry.getAddress();
+            for (const s of [backer, contractor]) await tok.mint(s.address, E(200));
+            await ruled(p, tok);
+            await tok.setBlocked(treasury, true);
+
+            await expect(p.finalizeArbitration()).to.emit(p, "PaymentOwed").withArgs(treasury, E(5) / 100n);
+            await p.connect(contractor).withdrawAsContractor();
+            await p.connect(backer).withdrawAsContributor();
+            // The backer: half the share and half the deposit; the arbiter: the fee less the platform fee
+            expect(await tok.balanceOf(backer.address)).to.equal(E(200) - E(100) - E(5) + E(50) + E(2.5));
+            expect(await tok.balanceOf(arbiter.address)).to.equal(E(5) * 99n / 100n);
+            const owed = E(5) / 100n + E(50) / 100n; // the platform fee on the arbiter's fee and on the contractor's 50
+            expect(await p.owed(treasury)).to.equal(owed);
+            expect(await p.escrowed()).to.equal(owed);
+
+            await expect(p.payOwed(treasury)).to.be.reverted; // still blocked: it stays owed
+            await tok.setBlocked(treasury, false);
+            await expect(p.connect(x).payOwed(treasury)).to.emit(p, "OwedClaimed").withArgs(treasury, owed);
+            expect(await tok.balanceOf(treasury)).to.equal(owed);
+            expect(await p.escrowed()).to.equal(0n);
+        });
+
+        it("native: the same, and a veto goes through too", async function () {
+            const treasury = await (await ethers.getContractFactory("RejectingParty")).deploy();
+            const f = await P.economyFixture({ registry: await treasury.getAddress() });
+            const p = await P.createProject(f.economy, { author, contractor, arbiter });
+            await P.fund(p, backer, E(100));
+            await P.sign(p, contractor);
+            await treasury.setReject(true);
+            await expect(p.connect(f.timelock).daoVeto()).to.emit(p, "PaymentOwed").withArgs(await treasury.getAddress(), E(1));
+            expect(await p.stage()).to.equal(Stage.Closed);
+            await expect(p.connect(backer).withdrawAsContributor()).to.changeEtherBalance(backer, E(99));
+            await treasury.setReject(false);
+            await expect(p.connect(x).payOwed(await treasury.getAddress())).to.changeEtherBalance(treasury, E(1));
+            await expect(p.payOwed(await treasury.getAddress())).to.be.revertedWith("Nothing owed");
+        });
+
+        it("an Economy can't be handed to a DAO without a treasury", async function () {
+            const econ = await deployClone("Economy", 500);
+            await expect(econ.setDaoAddresses(timelock.address, ethers.ZeroAddress, deployer.address, await repToken.getAddress()))
+                .to.be.revertedWith("Invalid registry");
+        });
+    });
+
     describe("ERC20 projects", function () {
+        it("a backer can't withdraw from the token's hook before their funding has arrived", async function () {
+            const tok = await (await ethers.getContractFactory("HookToken")).deploy();
+            const party = await (await ethers.getContractFactory("ReentrantParty")).deploy();
+            const p = await erc20(tok);
+            const addr = await p.getAddress();
+            await tok.mint(backer.address, E(100));
+            await tok.connect(backer).approve(addr, E(100));
+            await p.connect(backer).sendFunds(E(100));
+            await tok.mint(await party.getAddress(), E(100));
+            // Credited before its tokens move, the party asks for them back from inside its own transfer:
+            // the project would pay it with the other backer's tokens, and the amount check refuses
+            await party.arm(addr, await tok.getAddress(), data(p, "withdrawAsContributor"));
+            await expect(party.exec(data(p, "sendFunds", [E(100)]))).to.be.reverted;
+            expect(await tok.balanceOf(addr)).to.equal(E(100));
+            expect(await p.escrowed()).to.equal(E(100));
+        });
+
         // An ERC20 project of 100, signed and declared done. A party passed in (a contract) takes the
         // place of the backer or of the contractor.
         async function declared(tok, backerParty, contractorParty) {
@@ -288,6 +364,54 @@ describe("Projects guards", function () {
             await P.passReview(p);
             expect(await p.reviewSettled()).to.equal(false);
             expect(await claim.claimable(backer.address)).to.equal(E(10));
+        });
+
+        it("a payout too small for a whole unit of fee still pays one: the platform fee rounds up", async function () {
+            // Stands for a token with few decimals: the parity scales its units up to 18-decimal REP
+            await registry.connect(timelock).editRegistry(`jurisdiction.economy.parity.${NATIVE.toLowerCase()}`, (10n ** 34n).toString());
+            const p = await native(x, x.address, x.address);
+            await p.connect(x).sendFunds({ value: 99n });
+            await P.sign(p, x);
+            await P.release(p, x);
+            await expect(p.connect(x).withdrawAsContractor()).to.changeEtherBalance(registry, 1n);
+            await claim.connect(x).claim();
+            expect(await repToken.balanceOf(x.address)).to.equal((99n + 98n) * 10n ** 16n); // 99 spent, 98 earned
+        });
+
+        it("a member who backed more projects than one claim can read claims them in ranges", async function () {
+            const projects = [];
+            for (let i = 0; i < 5; i++) {
+                const p = await native();
+                await p.connect(backer).sendFunds({ value: E(i + 1) }); // 1, 2, 3, 4, 5
+                projects.push(p);
+            }
+            await passCoolingOff(projects[4]);
+            for (const p of projects) {
+                await p.connect(contractor).signContract();
+                await p.connect(contractor).declareDone();
+            }
+            await P.passReview(projects[4]);
+            expect(await economy.backedCount(backer.address)).to.equal(5n);
+            expect(await claim.claimable(backer.address)).to.equal(E(15));
+            expect(await claim.claimableRange(backer.address, 0, 2)).to.equal(E(3));
+            expect(await claim.claimableRange(backer.address, 3, 100)).to.equal(E(9)); // a range past the end stops at it
+            expect(await claim.claimableRange(backer.address, 7, 2)).to.equal(0n);
+
+            await claim.connect(backer).claimRange(0, 2);
+            expect(await repToken.balanceOf(backer.address)).to.equal(E(3));
+            await claim.connect(backer).claimRange(1, 3); // overlaps: the second project isn't counted twice
+            expect(await repToken.balanceOf(backer.address)).to.equal(E(3) + E(7));
+            await claim.connect(backer).claim();           // the rest
+            expect(await repToken.balanceOf(backer.address)).to.equal(E(15));
+            await claim.connect(backer).claim();
+            await claim.connect(backer).claimRange(0, 5);
+            expect(await repToken.balanceOf(backer.address)).to.equal(E(15));
+            expect(await claim.claimedOnProject(backer.address, await projects[2].getAddress())).to.equal(E(3));
+            expect(await claim.claimedSpendings(backer.address, NATIVE)).to.equal(E(15));
+            // Earnings are counted with every claim, whatever the range
+            await projects[0].connect(contractor).withdrawAsContractor();
+            await claim.connect(contractor).claimRange(0, 0);
+            expect(await repToken.balanceOf(contractor.address)).to.equal(E(1) * 99n / 100n * 99n / 100n);
         });
 
         it("claiming while the rate is 0 mints nothing and loses nothing", async function () {
