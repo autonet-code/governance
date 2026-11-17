@@ -7,6 +7,7 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
 import {Registry} from "./Registry.sol";
+import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 
 /**
  * @notice Minimal mint surface the vault needs on the Autonet network's
@@ -78,7 +79,7 @@ interface IAutonetATN {
  * pause/unpause and admin-transfer powers — no rate/cap knobs, because
  * there is no cap and the rate is the registry parity.
  */
-contract AutonetVault is ReentrancyGuard, Pausable {
+contract AutonetVault is ReentrancyGuard, Pausable, Initializable {
     using SafeERC20 for IERC20;
 
     // =========================================================================
@@ -92,10 +93,10 @@ contract AutonetVault is ReentrancyGuard, Pausable {
 
     /// @notice The EXTERNAL Autonet network ATN token (Substrate). Minted via
     ///         IAutonetATN.mintFromVault. 6-decimal (1e6-scaled) — see header.
-    address public immutable atnToken;
+    address public atnToken;
 
     /// @notice The DAO treasury. Inbound payment tokens are routed here directly.
-    address payable public immutable registryAddress;
+    address payable public registryAddress;
 
     /// @notice Admin (expected: the Timelock). Holds pause + admin-transfer only.
     address public admin;
@@ -142,17 +143,23 @@ contract AutonetVault is ReentrancyGuard, Pausable {
     // CONSTRUCTOR
     // =========================================================================
 
+    /// Deployed once as an implementation; each vault is a clone (EIP-1167) initialized in the
+    /// transaction that creates it (AutonetSetup, or a deploy script)
+    constructor() {
+        _disableInitializers();
+    }
+
     /**
      * @param _atnToken   The Autonet network Substrate contract (implements
-     *                    IAutonetATN.mintFromVault). Immutable.
+     *                    IAutonetATN.mintFromVault). Set once.
      * @param _registryAddress The DAO Registry (treasury + parity source).
      * @param _admin      Config/pause admin (expected: the DAO Timelock).
      */
-    constructor(
+    function initialize(
         address _atnToken,
         address payable _registryAddress,
         address _admin
-    ) {
+    ) external initializer {
         if (
             _atnToken == address(0) ||
             _registryAddress == address(0) ||
@@ -241,7 +248,7 @@ contract AutonetVault is ReentrancyGuard, Pausable {
     function _readParity(address paymentToken) internal view returns (uint256) {
         string memory key = string.concat(
             "jurisdiction.parity.",
-            Strings.toHexString(uint160(paymentToken))
+            Strings.toHexString(paymentToken) // all 40 digits: toHexString(uint160) drops leading zero bytes
         );
         string memory parityStr = Registry(registryAddress).getRegistryValue(key);
         if (bytes(parityStr).length == 0) return 0;

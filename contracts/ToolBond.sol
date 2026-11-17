@@ -2,6 +2,7 @@
 pragma solidity ^0.8.26;
 
 import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
+import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 
 /// @notice The parts of the autonet Substrate a bond needs: tool authorship, the ATN token and the
 ///         anchored epochs.
@@ -87,7 +88,7 @@ interface IToolBondRegistry {
 ///         A commit declares how many reviews it holds, and a batch never revealed loses that many
 ///         times `degradeBps` of its REP, the most its revealed reviews could have cost, so revealing
 ///         always beats withholding.
-contract ToolBond {
+contract ToolBond is Initializable {
     enum Stage { None, Open, Finalizing, Done }
 
     struct Bond {
@@ -195,10 +196,10 @@ contract ToolBond {
     ///         the reviewing REP that said malware. Three words, so it never reads as a mint leaf.
     bytes32 public constant CONCLUDED_TAG = keccak256("autonet.tool_concluded");
 
-    IToolBondSubstrate public immutable substrate;
-    IToolBondRep public immutable rep;
-    IToolBondRegistry public immutable registry; // the treasury, the charter and review settings
-    address public immutable timelock;
+    IToolBondSubstrate public substrate;
+    IToolBondRep public rep;
+    IToolBondRegistry public registry; // the treasury, the charter and review settings
+    address public timelock;
 
     uint256 public minStake;         // ATN base units behind each tool
     uint256 public revealWindow;     // seconds to reveal after an epoch's anchor
@@ -275,7 +276,15 @@ contract ToolBond {
         uint256 reviewerShareBps;
     }
 
-    constructor(address _substrate, address _rep, address _registry, address _timelock, Params memory p) {
+    /// Deployed once as an implementation; each bond is a clone (EIP-1167) that AutonetSetup
+    /// initializes in the transaction that creates it
+    constructor() {
+        _disableInitializers();
+    }
+
+    function initialize(address _substrate, address _rep, address _registry, address _timelock, Params memory p)
+        external initializer
+    {
         substrate = IToolBondSubstrate(_substrate);
         rep = IToolBondRep(_rep);
         registry = IToolBondRegistry(_registry);

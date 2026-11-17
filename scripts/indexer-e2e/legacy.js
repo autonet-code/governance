@@ -27,18 +27,23 @@ async function deployCore(o) {
 async function deployLegacyCore(o, token) {
     const [deployer] = await ethers.getSigners();
     const p = coreParams(o);
-    const infra = await ethers.getContractAt("InfrastructureFactory", dep.infrastructureFactory);
-    const dao = await ethers.getContractAt("DAOFactory", dep.daoFactory);
-    const timelock = await infra.deployTimelock.staticCall(deployer.address, p.executionDelay);
-    await wait(infra.deployTimelock(deployer.address, p.executionDelay));
-    const registry = await infra.deployRegistry.staticCall(deployer.address, ethers.ZeroAddress);
-    await wait(infra.deployRegistry(deployer.address, ethers.ZeroAddress));
+    // Clones of the suite's core implementations, initialized by the deployer (a local chain only)
+    const maker = await (await ethers.getContractFactory("CloneMaker")).deploy();
+    await maker.waitForDeployment();
+    const clone = async (name, impl, args) => {
+        const r = await wait(maker.clone(impl));
+        const instance = r.logs.map((l) => { try { return maker.interface.parseLog(l); } catch { return null; } })
+            .find((e) => e && e.name === "Cloned").args.instance;
+        await wait((await ethers.getContractAt(name, instance)).initialize(...args));
+        return instance;
+    };
+    const timelock = await clone("JurisdictionTimelock", dep.timelockImplementation, [p.executionDelay, [], [], deployer.address]);
+    const registry = await clone("Registry", dep.registryImplementation, [deployer.address, ethers.ZeroAddress]);
     const tok = await token();
     await tok.waitForDeployment();
-    const settings = [p.votingDelay, p.votingPeriod, p.proposalThreshold, p.quorumFraction, p.supermajorityBps];
     const address = await tok.getAddress();
-    const governor = await dao.deployDAO.staticCall(address, timelock, p.name, settings);
-    await wait(dao.deployDAO(address, timelock, p.name, settings));
+    const governor = await clone("HomebaseDAO", dep.governorImplementation, [address, timelock, p.name, p.votingDelay,
+        p.votingPeriod, p.proposalThreshold, p.quorumFraction, deployer.address, p.supermajorityBps || 6667]);
     return { p, core: { registry, timelock, token: address, governor } };
 }
 

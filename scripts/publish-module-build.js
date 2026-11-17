@@ -17,10 +17,17 @@ async function main() {
     };
     let setup;
     if (name === "economy") {
-        // Same project implementations as the build it replaces
+        // A new build's Economy and REP claim implementations (each installation clones them), and the
+        // same project implementations and minimum cooling-off as the build it replaces
         const prev = await ethers.getContractAt("EconomySetup", latest.setup);
-        setup = await deploy("EconomySetup", await prev.nativeProjectImpl(), await prev.erc20ProjectImpl(), await prev.minCoolingOffPeriod());
-    } else if (name === "content_court") setup = await deploy("ContentCourtSetup");
+        const economyImpl = await deploy("Economy");
+        const claimImpl = await deploy("EconomyRepClaim");
+        setup = await deploy("EconomySetup", await economyImpl.getAddress(), await claimImpl.getAddress(),
+            await prev.nativeProjectImpl(), await prev.erc20ProjectImpl(), await prev.minCoolingOffPeriod());
+    } else if (name === "content_court") {
+        const courtImpl = await deploy("ContentCourt");
+        setup = await deploy("ContentCourtSetup", await courtImpl.getAddress());
+    }
     else if (name === "autonet") setup = await deployAutonetSetup(ethers, signer);
     else throw new Error(`unknown module ${name}`);
     const release = latest.release;

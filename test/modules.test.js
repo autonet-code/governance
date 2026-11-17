@@ -102,7 +102,7 @@ describe("Modules", function () {
 
         it("versions are tagged RELEASE.BUILD and immutable, and only the maintainer publishes", async function () {
             const repo = await (await ethers.getContractFactory("ModuleRepo")).deploy("content_court", deployer.address);
-            const setup = async () => (await (await ethers.getContractFactory("ContentCourtSetup")).deploy()).getAddress();
+            const setup = async () => (await (await ethers.getContractFactory("ContentCourtSetup")).deploy(ethers.ZeroAddress)).getAddress();
             const s1 = await setup();
             await expect(repo.createVersion(2, s1, "b", "r")).to.be.revertedWithCustomError(repo, "BadRelease");
             await repo.createVersion(1, s1, "b", "r");
@@ -112,7 +112,7 @@ describe("Modules", function () {
             expect((await repo.latestVersion()).build).to.equal(1n);
             expect((await repo.getVersion(1, 2)).buildMetadata).to.equal("b2");
             await expect(repo.createVersion(1, await (await (await ethers.getContractFactory("EconomySetup")).deploy(
-                ethers.ZeroAddress, ethers.ZeroAddress, 60)).getAddress(), "b", "")).to.be.revertedWithCustomError(repo, "WrongModule");
+                ethers.ZeroAddress, ethers.ZeroAddress, ethers.ZeroAddress, ethers.ZeroAddress, 60)).getAddress(), "b", "")).to.be.revertedWithCustomError(repo, "WrongModule");
             await expect(repo.connect(outsider).createVersion(1, await setup(), "b", ""))
                 .to.be.revertedWithCustomError(repo, "OwnableUnauthorizedAccount");
         });
@@ -120,7 +120,7 @@ describe("Modules", function () {
         it("the curator registers and removes repos", async function () {
             const catalog = await (await ethers.getContractFactory("ModuleCatalog")).deploy(deployer.address);
             const repo = await (await ethers.getContractFactory("ModuleRepo")).deploy("content_court", deployer.address);
-            const setup = await (await ethers.getContractFactory("ContentCourtSetup")).deploy();
+            const setup = await (await ethers.getContractFactory("ContentCourtSetup")).deploy(ethers.ZeroAddress);
             await repo.createVersion(1, await setup.getAddress(), "b", "r");
             await expect(catalog.connect(outsider).register(await repo.getAddress()))
                 .to.be.revertedWithCustomError(catalog, "OwnableUnauthorizedAccount");

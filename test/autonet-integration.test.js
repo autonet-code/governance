@@ -12,6 +12,7 @@ const { time } = require("@nomicfoundation/hardhat-network-helpers");
 
 const { autonet, mintLeaf, anchorArgs, registerAgent } = require("./helpers/autonet");
 const { createJurisdiction } = require("./helpers/jurisdiction");
+const { deployClone } = require("./helpers/clones");
 
 describe("Autonet integration (real Substrate and ServiceMarket)", function () {
     let deployer, member, buyer, agent, outsider;
@@ -64,11 +65,14 @@ describe("Autonet integration (real Substrate and ServiceMarket)", function () {
     });
 
     it("deploys the Substrate against the predicted vault address and the jurisdiction's treasury and timelock", async function () {
+        // The Substrate is deployer's next contract; deployClone then deploys the vault implementation and
+        // a cloner, and the vault is the cloner's first contract
         const nonce = await ethers.provider.getTransactionCount(deployer.address);
-        const predictedVault = ethers.getCreateAddress({ from: deployer.address, nonce: nonce + 1 });
+        const maker = ethers.getCreateAddress({ from: deployer.address, nonce: nonce + 2 });
+        const predictedVault = ethers.getCreateAddress({ from: maker, nonce: 1 });
         // Only the timelock anchors, so every anchor is a DAO proposal
         substrate = await autonet("Substrate", deployer).deploy(registryAddr, predictedVault, timelockAddr, ethers.ZeroAddress, ethers.ZeroHash, "Test ATN", "TSTATN", 250, 5000);
-        vault = await (await ethers.getContractFactory("AutonetVault")).deploy(await substrate.getAddress(), registryAddr, timelockAddr);
+        vault = await deployClone("AutonetVault", await substrate.getAddress(), registryAddr, timelockAddr);
 
         expect(await vault.getAddress()).to.equal(predictedVault);
         expect(await substrate.vaultMinter()).to.equal(predictedVault);
@@ -77,7 +81,7 @@ describe("Autonet integration (real Substrate and ServiceMarket)", function () {
     });
 
     it("grants AutonetRepClaim minter rights and whitelists the vault payment token in one proposal", async function () {
-        repClaim = await (await ethers.getContractFactory("AutonetRepClaim")).deploy(await substrate.getAddress(), repTokenAddr, [], []);
+        repClaim = await deployClone("AutonetRepClaim", await substrate.getAddress(), repTokenAddr, [], []);
         const parityKey = `jurisdiction.parity.${(await usdc.getAddress()).toLowerCase()}`;
         await govern(
             [repTokenAddr, registryAddr],

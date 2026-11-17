@@ -33,7 +33,7 @@ Until finalization, anyone can `submitAssertion(caseId, label, sig)`: a member's
 
 ## Governance
 
-The timelock adds and retires labels (`setLabel(name, active)`) and sets `Params { caseDeposit, thresholdBps, reviewWindow, revealWindow, degradeBps, assertionSlashBps, appealPeriod }` (`ParamsSet`). The court needs slasher rights on the RepToken. It is the `content_court` [module](modules.md), with no dependencies: `ContentCourtSetup.prepareInstallation(core, abi.encode(Params))` deploys `ContentCourt(rep, governor, timelock, treasury, params)` (treasury = Registry), and attaching it grants the slasher rights and records `jurisdiction.content_court.court`, at origination or by proposal.
+The timelock adds and retires labels (`setLabel(name, active)`) and sets `Params { caseDeposit, thresholdBps, reviewWindow, revealWindow, degradeBps, assertionSlashBps, appealPeriod }` (`ParamsSet`). The court needs slasher rights on the RepToken. It is the `content_court` [module](modules.md), with no dependencies: `ContentCourtSetup.prepareInstallation(core, abi.encode(Params))` clones the `ContentCourt` implementation the setup holds (`ContentCourtSetup(courtImpl)`) and calls `initialize(rep, governor, timelock, treasury, params)` in the same transaction (treasury = Registry; the EIP-712 domain uses the clone's address), and attaching it grants the slasher rights and records `jurisdiction.content_court.court`, at origination or by proposal.
 
 ## Not yet
 

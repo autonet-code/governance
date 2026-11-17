@@ -3,10 +3,11 @@ pragma solidity ^0.8.26;
 
 import "../AutonetVault.sol";
 import "../AutonetRepClaim.sol";
-import "../ToolBond.sol"; // for ToolBond.Params; the code itself comes from a blob
+import "../ToolBond.sol";
 import "./ModuleSetup.sol";
 import "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import "@openzeppelin/contracts/governance/IGovernor.sol";
+import {Clones} from "@openzeppelin/contracts/proxy/Clones.sol";
 
 interface IOptionSourceAdmin {
     function setOptionSource(address source, bool allowed) external;
@@ -25,7 +26,9 @@ interface IOptionSourceAdmin {
 ///         registry entry.
 ///
 ///         The autonet contracts' creation code is stored on-chain as code blobs fixed when this
-///         contract is deployed, so a preparer chooses parameters but never the code.
+///         contract is deployed, so a preparer chooses parameters but never the code. The vault, the
+///         REP claim and the ToolBond are clones (EIP-1167) of implementations also fixed here,
+///         initialized in the same transaction.
 ///
 ///         The Substrate takes the vault as its minter and the election as its anchorer, and both take
 ///         the Substrate, so the Substrate is created with CREATE2 at an address computed first.
@@ -56,7 +59,10 @@ contract AutonetSetup is ModuleSetup {
     address public immutable serviceRegistryCode;
     address public immutable paymentChannelCode;
     address public immutable anchorElectionCode;
-    address public immutable toolBondCode;
+    // Implementations: each launch's vault, REP claim and bond are clones of these
+    address public immutable toolBondImpl;
+    address public immutable vaultImpl;
+    address public immutable repClaimImpl;
 
     mapping(uint256 => Deployment) private _deployments;
 
@@ -67,13 +73,17 @@ contract AutonetSetup is ModuleSetup {
         address _serviceRegistryCode,
         address _paymentChannelCode,
         address _anchorElectionCode,
-        address _toolBondCode
+        address _toolBondImpl,
+        address _vaultImpl,
+        address _repClaimImpl
     ) {
         substrateCode = _substrateCode;
         serviceRegistryCode = _serviceRegistryCode;
         paymentChannelCode = _paymentChannelCode;
         anchorElectionCode = _anchorElectionCode;
-        toolBondCode = _toolBondCode;
+        toolBondImpl = _toolBondImpl;
+        vaultImpl = _vaultImpl;
+        repClaimImpl = _repClaimImpl;
     }
 
     function moduleName() public pure override returns (string memory) {
@@ -105,7 +115,8 @@ contract AutonetSetup is ModuleSetup {
         address substrateAddr = address(uint160(uint256(keccak256(
             abi.encodePacked(bytes1(0xff), address(this), salt, keccak256(substrateInit))))));
 
-        d.vault = address(new AutonetVault(substrateAddr, core.registry, core.timelock));
+        d.vault = Clones.clone(vaultImpl);
+        AutonetVault(d.vault).initialize(substrateAddr, core.registry, core.timelock);
         // The vault is this contract's next plain CREATE, so the predicted minter is the real vault
         if (d.vault != vaultAddr) revert CreateFailed();
         d.anchorElection = _create(abi.encodePacked(_read(anchorElectionCode), abi.encode(substrateAddr, core.governor, core.token)));
@@ -113,8 +124,10 @@ contract AutonetSetup is ModuleSetup {
         d.substrate = _create2(substrateInit, salt);
         if (d.substrate != substrateAddr) revert CreateFailed();
 
-        d.repClaim = address(new AutonetRepClaim(d.substrate, core.token, new address[](0), new uint256[](0)));
-        d.toolBond = _create(abi.encodePacked(_read(toolBondCode), abi.encode(d.substrate, core.token, core.registry, core.timelock, b)));
+        d.repClaim = Clones.clone(repClaimImpl);
+        AutonetRepClaim(d.repClaim).initialize(d.substrate, core.token, new address[](0), new uint256[](0));
+        d.toolBond = Clones.clone(toolBondImpl);
+        ToolBond(d.toolBond).initialize(d.substrate, core.token, core.registry, core.timelock, b);
         d.serviceRegistry = _create(abi.encodePacked(_read(serviceRegistryCode), abi.encode(d.substrate)));
         d.paymentChannel = _create(abi.encodePacked(_read(paymentChannelCode), abi.encode(d.substrate, s.challengeWindow)));
 

@@ -25,7 +25,7 @@ Setters are `onlyGovernance`: the Economy's `admin` until `setDaoAddresses` runs
 
 `proposalLifecycle()` is `governor.votingDelay() + governor.votingPeriod() + timelock.getMinDelay()`, in seconds (the Governor clock is timestamp based).
 
-`EconomySetup` passes `arbitrationFeeBps` to the Economy constructor. `coolingOffPeriod` and `appealPeriod` in `Params` are seconds; `coolingOffPeriod` must be at least the setup's `minCoolingOffPeriod`. The setup also sets the implementations it holds; `maxImmediateBps` keeps the constructor default until a proposal changes it.
+`EconomySetup` passes `arbitrationFeeBps` to the Economy's `initialize`. `coolingOffPeriod` and `appealPeriod` in `Params` are seconds; `coolingOffPeriod` must be at least the setup's `minCoolingOffPeriod`. The setup also sets the project implementations it holds; `maxImmediateBps` keeps the default from `initialize` until a proposal changes it.
 
 ### Example proposal
 

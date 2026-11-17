@@ -52,7 +52,7 @@ Modules: EconomyRepClaim, AutonetRepClaim, ToolBond, ContentCourt
 | Governor | Self-governed: settings changes are proposals executed via the Timelock |
 | Timelock | Governor holds `PROPOSER_ROLE` and `CANCELLER_ROLE`; `EXECUTOR_ROLE` is `address(0)`; its own admin (see [governance.md](governance.md) for what cancelling can reach) |
 | Registry | `owner` = Timelock (treasury ops, earmark release, registry edits). `jurisdictionAddress` = the token (earmark, disburse). No `wrapper` |
-| RepToken | `admin` = Timelock (mint, burn, setters); immutable `timelockAddress` (the real Timelock) gates reward epochs; `minters` mint, `slashers` slash |
+| RepToken | `admin` = Timelock (mint, burn, setters); `timelockAddress` (the real Timelock, set once at initialization) gates reward epochs; `minters` mint, `slashers` slash |
 | Economy | `onlyGovernance`: `admin` until DAO addresses are set, then the Timelock forever |
 | Projects | Parties act directly; the Timelock can `daoVeto` and `daoOverrule` (in `Appealable`, or a silent `Dispute`); anyone can `registerDaoProposal` to hold the project for a live one |
 
@@ -62,7 +62,7 @@ Modules: EconomyRepClaim, AutonetRepClaim, ToolBond, ContentCourt
 
 `setImplementations` is governance-gated and affects only future projects. Existing clones keep their implementation.
 
-**Admin hand-off.** The `Economy` constructor sets `admin = msg.sender`, here `EconomySetup`. While `timelockAddress == 0`, `onlyGovernance` means `admin`; `EconomySetup.prepareInstallation` configures the Economy and calls `setDaoAddresses` (admin only, once) in the same transaction, after which `onlyGovernance` means the Timelock and `transferAdmin` is disabled. A prepared but unattached Economy is already Timelock-governed; attaching only grants its `EconomyRepClaim` minter rights and records the Registry keys.
+**Admin hand-off.** `Economy.initialize` sets `admin = msg.sender`, here `EconomySetup`, which clones the Economy and initializes it in the same transaction. While `timelockAddress == 0`, `onlyGovernance` means `admin`; `EconomySetup.prepareInstallation` configures the Economy and calls `setDaoAddresses` (admin only, once) in the same transaction, after which `onlyGovernance` means the Timelock and `transferAdmin` is disabled. A prepared but unattached Economy is already Timelock-governed; attaching only grants its `EconomyRepClaim` minter rights and records the Registry keys.
 
 **DAO proposal holds.** Projects don't floor their windows at a proposal lifecycle. Instead a live proposal that calls `daoVeto` or `daoOverrule` on a project, registered there with `registerDaoProposal` inside a window (by the indexer on `ProposalCreated`, or by anyone), blocks signing, the arbitration timeout or finalization until it could last land ([economy.md](economy.md#dao-proposal-holds)). Cooling-off is never below the Economy's `minCoolingOffPeriod`, fixed by `EconomySetup` before the hand-over.
 
@@ -84,28 +84,27 @@ Debates are a jurisdiction's non-executive consensus tool, and there is no debat
 
 ## Deployment
 
-### Sub-factories
+### Implementations and clones
 
-`JurisdictionFactory` delegates bytecode to small sub-factories so no single contract exceeds the size limit:
+Every DAO's core is four EIP-1167 clones. The suite deploys one implementation of each contract, `JurisdictionTimelock` (OpenZeppelin's `TimelockControllerUpgradeable`), `Registry`, `RepToken` and `HomebaseDAO`, and `JurisdictionFactory` holds their addresses (`timelockImplementation`, `registryImplementation`, `tokenImplementation`, `governorImplementation`). `deployCore` clones each one and calls its `initialize` in the same transaction, so no one can initialize a DAO's contract before the factory does. Each implementation's constructor calls `_disableInitializers()`, so the implementations themselves can never be initialized.
 
-| Sub-factory | Deploys | Notes |
-|---|---|---|
-| `InfrastructureFactory` | `TimelockController(delay, [], [], admin)`, `Registry(owner, wrapper)` | Caller passes itself as temporary admin/owner, and no wrapper |
-| `DAOFactory` | `HomebaseDAO` from `daoSettings[4]` = `[votingDelayMin, votingPeriodMin, threshold, quorum]` | |
-| `RepTokenFactory` | `RepToken`, then `setAdmin(caller)` | |
+Module setups work the same way with implementations fixed when the setup is deployed: `EconomySetup` clones `Economy` and `EconomyRepClaim`, `ContentCourtSetup` clones `ContentCourt`, and `AutonetSetup` clones `ToolBond`, `AutonetVault` and `AutonetRepClaim` (autonet's own Substrate, ServiceRegistry, PaymentChannel and AnchorElection still come from code blobs, see [autonet.md](autonet.md#genesis-autonetsetup)). Each clone is initialized in the transaction that creates it.
 
-Sub-factories are permissionless; anyone can call them. The security of a DAO comes from `JurisdictionFactory` holding every admin role until it finalizes.
+The clones are not upgradeable proxies: an EIP-1167 clone delegates to one fixed implementation forever, with no admin and no upgrade path. The contracts build on `@openzeppelin/contracts-upgradeable` only because a clone runs no constructor, so their setup lives in initializers and storage.
+
+Cloning replaces deploying four full contracts per DAO. Measured on a local Hardhat chain at Ethereum mainnet's current (pre-Glamsterdam) gas pricing, `deployCore` costs about 1.39M gas (11.3M with the former sub-factories) and a jurisdiction with all three modules about 13.4M (33.4M). On Sepolia, which already prices state creation under EIP-8037, the old core alone used about 82M.
 
 ### JurisdictionFactory
 
-One factory creates every DAO (Firestore `jurisdictionFactory`). `CoreParams` holds `name`, `symbol`, `description`, `initialMembers`, `initialAmounts`, `votingDelay` and `votingPeriod` (minutes), `proposalThreshold`, `quorumFraction` (percent) and `executionDelay` (seconds).
+One factory creates every DAO (Firestore `jurisdictionFactory`). `CoreParams` holds `name`, `symbol`, `description`, `initialMembers`, `initialAmounts`, `votingDelay` and `votingPeriod` (minutes), `proposalThreshold`, `quorumFraction` (percent), `executionDelay` (seconds, at most `type(uint32).max`) and `supermajorityBps` (0 for `DEFAULT_SUPERMAJORITY_BPS`, 6667).
 
 ```
 deployCore(params)                                  (tx 1, by the originator)
-  InfrastructureFactory.deployTimelock(this, executionDelay)
-  InfrastructureFactory.deployRegistry(owner = this, wrapper = 0)
-  RepTokenFactory.deployRepToken(..., registry, timelockAddress = timelock, ...)
-  DAOFactory.deployDAO(token, timelock, name, settings)
+  require matching member and amount lengths, executionDelay <= type(uint32).max   (BadParams)
+  timelock = clone(timelockImplementation).initialize(executionDelay, [], [], admin = this)
+  registry = clone(registryImplementation).initialize(owner = this, wrapper = 0)
+  token    = clone(tokenImplementation).initialize(..., registry, timelockAddress = timelock, ...)   (admin = this)
+  governor = clone(governorImplementation).initialize(token, timelock, name, settings, launcher = this, supermajority)
   registry.setJurisdictionAddress(token)
   record the pending core under the registry, bound to msg.sender
   emit CoreDeployed
@@ -181,4 +180,4 @@ Nothing in Firestore is authoritative for chain state: wiping a collection and r
 
 ## Upgradeability
 
-Nothing is upgradeable in place. Factories are replaced by deploying new ones and updating `contracts/<network>`; existing DAOs are untouched. New module versions are published in `ModuleCatalog` and affect only installations prepared afterwards. The Economy's project implementations can be swapped by governance (`setImplementations`), affecting only new projects. Registry contents and Governor settings change through proposals.
+Nothing is upgradeable in place. The core and module contracts are clones of fixed implementations, not upgradeable proxies ([Implementations and clones](#implementations-and-clones)), so a new implementation reaches only DAOs or installations created after a new factory or setup version points at it. Factories are replaced by deploying new ones and updating `contracts/<network>`; existing DAOs are untouched. New module versions are published in `ModuleCatalog` and affect only installations prepared afterwards. The Economy's project implementations can be swapped by governance (`setImplementations`), affecting only new projects. Registry contents and Governor settings change through proposals.

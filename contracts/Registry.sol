@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
@@ -9,7 +10,9 @@ import "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import "@openzeppelin/contracts/utils/Strings.sol";
 import {IJurisdictionData} from "./IJurisdictionData.sol"; // <-- ADDED IMPORT
 
-contract Registry is IERC721Receiver, ReentrancyGuard {
+/// Deployed once as an implementation; every DAO gets a clone (EIP-1167) initialized by the
+/// JurisdictionFactory in the same transaction. ReentrancyGuard works from a clone's zero state.
+contract Registry is IERC721Receiver, ReentrancyGuard, Initializable {
     using SafeERC20 for IERC20;
 
     mapping (string => string) private reg;
@@ -66,7 +69,7 @@ contract Registry is IERC721Receiver, ReentrancyGuard {
 
     /// @notice Rolling-window length (seconds) shared by all metered tokens.
     ///         Defaults to ~the build cadence; governance-tunable.
-    uint256 public windowDuration = 7 days;
+    uint256 public windowDuration; // 7 days from initialize
 
     /// @notice Per-token absolute cap on spend within one window. 0 == unmetered.
     mapping(address => uint256) public maxPerWindow;
@@ -217,10 +220,16 @@ contract Registry is IERC721Receiver, ReentrancyGuard {
         emit TransferredERC721(token, to, tokenId);
     }
 
-    constructor(address _owner, address _wrapper) {
+    /// The implementation can't be initialized: only its clones are
+    constructor() {
+        _disableInitializers();
+    }
+
+    function initialize(address _owner, address _wrapper) external initializer {
         require(_owner != address(0), "Owner address cannot be zero");
         owner = _owner;
-        wrapper=_wrapper;
+        wrapper = _wrapper;
+        windowDuration = 7 days;
     }
 
     event RegistryUpdated(string  key, string  value);

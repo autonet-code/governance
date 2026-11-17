@@ -2,6 +2,7 @@ const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
 const { createJurisdiction, prepare, govern, REP } = require("./helpers/jurisdiction");
+const { deployClone } = require("./helpers/clones");
 
 // Constitutional proposals (docs/governance.md): a proposal is protected when any action edits the
 // Autonet charter or epoch rules, calls the timelock, hands over the token, or changes the rules
@@ -321,7 +322,7 @@ describe("Supermajority for constitutional proposals", function () {
             await expect(govern(j.dao, a, move, "Move the registry")).to.be.reverted;
             expect(await j.registry.owner()).to.equal(j.core.timelock);
 
-            const r = await (await ethers.getContractFactory("Registry")).deploy(a.address, ethers.ZeroAddress);
+            const r = await deployClone("Registry", a.address, ethers.ZeroAddress);
             await r.connect(a).transferOwnership(b.address);
             await expect(r.connect(b).transferOwnership(c.address)).to.be.revertedWith("Registry: ownership was already handed over");
         });

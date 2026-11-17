@@ -2,6 +2,7 @@ const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
 const { createJurisdiction, REP } = require("./helpers/jurisdiction");
+const { deployClone } = require("./helpers/clones");
 
 // A proposal whose only target is an approved option source is a single-choice election:
 // support is the option index, the top tally wins, a tie goes to the lowest option hash.
@@ -57,10 +58,10 @@ describe("Option counting", function () {
     it("the launcher may approve a source only until the governor becomes the timelock's proposer", async function () {
         const [launcher, other] = await ethers.getSigners();
         const timelock = await (await ethers.getContractFactory("TimelockController")).deploy(0, [], [], launcher.address);
-        const registry = await (await ethers.getContractFactory("Registry")).deploy(await timelock.getAddress(), launcher.address);
-        const token = await (await ethers.getContractFactory("RepToken")).deploy(
+        const registry = await deployClone("Registry", await timelock.getAddress(), launcher.address);
+        const token = await deployClone("RepToken", 
             "Rep", "REP", await registry.getAddress(), await timelock.getAddress(), [], []);
-        const gov = await (await ethers.getContractFactory("HomebaseDAO")).deploy(
+        const gov = await deployClone("HomebaseDAO", 
             await token.getAddress(), await timelock.getAddress(), "D", 1, 60, 1, 4, launcher.address, 6667);
         await expect(gov.connect(other).setOptionSource(other.address, true)).to.be.revertedWithCustomError(gov, "GovernorOnlyExecutor");
         await gov.connect(launcher).setOptionSource(other.address, true);

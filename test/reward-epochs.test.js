@@ -1,6 +1,7 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
+const { deployClone } = require("./helpers/clones");
 
 // Reward epochs: a passive pool paid by REP balance and a delegate pool paid above a share bar.
 describe("Reward epochs", function () {
@@ -17,8 +18,8 @@ describe("Reward epochs", function () {
 
     beforeEach(async function () {
         [deployer, timelock, alice, aliceAlt, bob, carol, outsider] = await ethers.getSigners();
-        registry = await (await ethers.getContractFactory("Registry")).deploy(timelock.address, deployer.address);
-        repToken = await (await ethers.getContractFactory("RepToken")).deploy(
+        registry = await deployClone("Registry", timelock.address, deployer.address);
+        repToken = await deployClone("RepToken", 
             "Jurisdiction", "JUR", await registry.getAddress(), timelock.address,
             [alice.address, bob.address, carol.address], [REP(600), REP(300), REP(100)]);
         await registry.connect(timelock).setJurisdictionAddress(await repToken.getAddress());

@@ -1,6 +1,7 @@
 const { expect } = require("chai");
 const { ethers, network } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
+const { deployClone } = require("./helpers/clones");
 
 // getPastBalance: an account's own REP at a past time, on the getPastVotes clock and blind to delegation.
 describe("RepToken balance history", function () {
@@ -9,8 +10,8 @@ describe("RepToken balance history", function () {
 
     beforeEach(async function () {
         [admin, timelock, x, y] = await ethers.getSigners();
-        const registry = await (await ethers.getContractFactory("Registry")).deploy(timelock.address, admin.address);
-        rep = await (await ethers.getContractFactory("RepToken")).deploy(
+        const registry = await deployClone("Registry", timelock.address, admin.address);
+        rep = await deployClone("RepToken", 
             "Rep", "REP", await registry.getAddress(), timelock.address, [], []);
     });
 

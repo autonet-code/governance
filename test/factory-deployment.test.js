@@ -94,6 +94,7 @@ describe("JurisdictionFactory", function () {
             .to.be.revertedWithCustomError(s.processor, "WrongCore");
 
         const rogue = await (await ethers.getContractFactory("EconomySetup")).deploy(
+            await s.setups.economy.economyImpl(), await s.setups.economy.claimImpl(),
             await s.nativeProject.getAddress(), await s.erc20Project.getAddress(), 60);
         await rogue.connect(m1).prepareInstallation(ca, require("../scripts/lib/modules").encodeInstallData(
             ethers, "economy", require("./helpers/jurisdiction").DEFAULTS.economy));

@@ -1,6 +1,7 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
+const { deployClone } = require("./helpers/clones");
 
 // Tests for the rolling-window treasury-spend guard added to Registry.sol.
 // Covers: under-cap passes, over-cap reverts, window resets after duration,
@@ -17,10 +18,8 @@ describe("Registry treasury-spend guard (rolling-window cap)", function () {
 
     beforeEach(async function () {
         [owner, wrapper, jurisdiction, recipient, attacker] = await ethers.getSigners();
-
-        const RegistryFactory = await ethers.getContractFactory("Registry");
         // owner == DAO/Timelock stand-in; wrapper is the second arg.
-        registry = await RegistryFactory.deploy(owner.address, wrapper.address);
+        registry = await deployClone("Registry", owner.address, wrapper.address);
 
         const TokenFactory = await ethers.getContractFactory("TestToken");
         token = await TokenFactory.deploy(); // mints 1,000,000 * 1e18 to deployer (owner)

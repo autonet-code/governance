@@ -8,6 +8,7 @@ import "./IEconomy.sol";
 import "./NativeProject.sol";
 import "./ERC20Project.sol";
 import "./ProposalLifecycle.sol";
+import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 
 // NEW: Interface to check RepToken balance for projectThreshold
 interface IRepToken {
@@ -18,7 +19,9 @@ interface IProjectSpending {
     function spentBy(address backer) external view returns (uint);
 }
 
-contract Economy is IEconomy {
+/// Deployed once as an implementation; each economy module is a clone (EIP-1167) that EconomySetup
+/// initializes in the transaction that creates it.
+contract Economy is IEconomy, Initializable {
     using SafeERC20 for IERC20;
     // --- STATE: DAO Governance ---
     address public timelockAddress;
@@ -127,7 +130,13 @@ contract Economy is IEconomy {
     event AdminTransferred(address newAdmin);
     event MinCoolingOffPeriodSet(uint newMin);
 
-    constructor(uint _arbitrationFeeBps) {
+    /// The implementation can't be initialized: only its clones are
+    constructor() {
+        _disableInitializers();
+    }
+
+    /// The caller (EconomySetup) is the admin until it hands the Economy to the timelock
+    function initialize(uint _arbitrationFeeBps) external initializer {
         require(_arbitrationFeeBps <= MAX_ARBITRATION_FEE_BPS, "Arbitration fee too high");
         arbitrationFeeBps = _arbitrationFeeBps;
         platformFeeBps = 100; // 1%

@@ -9,7 +9,7 @@ Sources: `contracts/Dao.sol`, `RepToken.sol`, `Registry.sol`, `IJurisdictionData
 | Contract | Role | Controlled by (after deployment) |
 |---|---|---|
 | `HomebaseDAO` (`Dao.sol`) | OpenZeppelin 5.x Governor: proposals and votes | Itself (settings changes go through proposals) |
-| `TimelockController` (OZ) | Executes passed proposals after a delay; the jurisdiction's identity on-chain | Governor is the only proposer; anyone may execute |
+| `TimelockController` (OZ, as `JurisdictionTimelock`) | Executes passed proposals after a delay; the jurisdiction's identity on-chain | Governor is the only proposer; anyone may execute |
 | `RepToken` | ERC20Votes reputation token, reward epochs, minters and slashers | `admin` = Timelock, plus `timelockAddress` for epoch functions |
 | `Registry` | Treasury (native, ERC20, ERC721), key/value config, earmarks, spend cap | `owner` = Timelock |
 
@@ -28,12 +28,12 @@ Every governance action follows the same path: **propose, vote, queue, execute**
 | `GovernorTimelockControl` | Passed proposals are queued in and executed by the Timelock |
 | `GovernorSuperQuorum` | Early success once For reaches `max(quorum, half of supply + 1)`; early defeat (custom) once Against reaches half |
 
-Constructor:
+The extensions are OpenZeppelin's `-Upgradeable` variants, because each DAO's governor is a clone of one implementation and runs no constructor (see [architecture.md](architecture.md#implementations-and-clones)); the clone is not upgradeable. Initializer, called by `JurisdictionFactory` in the transaction that creates the clone:
 
 ```solidity
-HomebaseDAO(
+HomebaseDAO.initialize(
     IVotes _token,                 // RepToken
-    TimelockController _timelock,
+    TimelockControllerUpgradeable _timelock,
     string memory name,
     uint48 minsDelay,              // voting delay, MINUTES (converted to seconds)
     uint32 minsVoting,             // voting period, MINUTES (converted to seconds)
@@ -103,7 +103,7 @@ Rights already granted keep working without a vote: a minter keeps minting, a sl
 
 ### Timelock roles
 
-`JurisdictionFactory` deploys the Timelock with empty proposer and executor lists and itself as temporary admin, then `finalize` sets:
+`JurisdictionFactory` clones the Timelock and initializes it with empty proposer and executor lists and itself as temporary admin, then `finalize` sets:
 
 | Role | Holder after deployment |
 |---|---|
@@ -116,18 +116,18 @@ Consequences: role changes are possible, but only through a proposal executed by
 
 ### Parameters
 
-`JurisdictionFactory.CoreParams` carries `votingDelay` and `votingPeriod` in **minutes** (the Governor converts), `proposalThreshold`, `quorumFraction` (percent of supply), `executionDelay`, the Timelock delay, in **seconds**, and `supermajorityBps` for constitutional proposals (0 for 6667).
+`JurisdictionFactory.CoreParams` carries `votingDelay` and `votingPeriod` in **minutes** (the Governor converts), `proposalThreshold`, `quorumFraction` (percent of supply), `executionDelay`, the Timelock delay, in **seconds** (above `type(uint32).max`, `deployCore` reverts with `BadParams`), and `supermajorityBps` for constitutional proposals (0 for 6667).
 
 ## RepToken
 
-`RepToken is ERC20, ERC20Permit, ERC20Votes, IAdminToken, IJurisdictionData`, 18 decimals, timestamp clock.
+`RepToken is ERC20Upgradeable, ERC20PermitUpgradeable, ERC20VotesUpgradeable, IAdminToken, IJurisdictionData`, 18 decimals, timestamp clock. Each DAO's token is a clone, initialized by `JurisdictionFactory` in the transaction that creates it.
 
 ### Authority
 
 Two addresses matter, and they are set differently:
 
-- `admin`: starts as the deployer (`RepTokenFactory`), handed to `JurisdictionFactory`, then to the Timelock in `finalize`. Module grants (`setMinter`, `setSlasher`) at origination run while the factory is still admin. `setAdmin` is admin-only and rejects `address(0)`.
-- `timelockAddress`: **immutable**, set in the constructor. Reward epoch functions (`startPassiveEpoch`, `startDelegateEpoch`, `setDelegateBar`) check this address, not `admin`.
+- `admin`: starts as the caller of `initialize` (`JurisdictionFactory`), then the Timelock from `finalize`. Module grants (`setMinter`, `setSlasher`) at origination run while the factory is still admin. `setAdmin` is admin-only and rejects `address(0)`.
+- `timelockAddress`: set once in `initialize`; nothing can change it. Reward epoch functions (`startPassiveEpoch`, `startDelegateEpoch`, `setDelegateBar`) check this address, not `admin`.
 
 | Function | Caller |
 |---|---|
@@ -171,7 +171,7 @@ Parity is an 18-decimal fixed-point multiplier (`1e18` = 1:1, and a 6-decimal to
 There are two pools, each with its own budget, and starting either one is an ordinary proposal. The passive pool pays every holder by REP balance. The delegate pool pays delegates by the voting weight others gave them, above a bar. Delegating has no effect on the passive pool.
 
 ```solidity
-uint16 public delegateBarBps = 100;                                          // 1% of all REP
+uint16 public delegateBarBps;                                                // 100 (1% of all REP) from initialize
 
 function setDelegateBar(uint16 newBarBps) external;                          // timelock only, <= 10000
 function startPassiveEpoch(uint256 budget, address paymentToken) external;   // timelock only
@@ -222,7 +222,7 @@ One contract per jurisdiction. `owner` is the Timelock after deployment.
 | `jurisdictionAddress` only | | `disburseEarmarked` |
 | `owner`, once | | `transferOwnership`: the factory's handover to the Timelock at creation; afterwards it always reverts (`ownershipHandedOver`), so no vote can take the Registry out of the DAO |
 
-`wrapper` is fixed at construction: `address(0)` for DAOs from `JurisdictionFactory` (DAOs from the old standard factories have the factory). `jurisdictionAddress` is the governance token.
+`wrapper` is fixed at creation (`initialize`; a constructor argument in older DAOs): `address(0)` for DAOs from `JurisdictionFactory` (DAOs from the old standard factories have the factory). `jurisdictionAddress` is the governance token.
 
 ### Configuration store
 

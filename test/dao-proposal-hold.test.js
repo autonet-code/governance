@@ -3,6 +3,7 @@ const { ethers } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
 const { suite, prepare, createJurisdiction, REP } = require("./helpers/jurisdiction");
 const { passCoolingOff } = require("./helpers/coolingOff");
+const { deployClone } = require("./helpers/clones");
 
 // A project waits for its DAO: a veto or overrule proposal registered inside a window (cooling-off,
 // the arbitration deadline, the appeal window) holds signing, the timeout close or finalization until
@@ -150,7 +151,7 @@ describe("DAO proposal holds", function () {
             authorFeeBps: 500, coolingOffPeriod: 30, backersQuorumBps: 5100, projectThreshold: 0, appealPeriod: 120 } }))
             .to.be.revertedWith("Cooling-off below the minimum");
 
-        const econ = await (await ethers.getContractFactory("Economy")).deploy(500);
+        const econ = await deployClone("Economy", 500);
         expect(await econ.minCoolingOffPeriod()).to.equal(86400n);
         await expect(econ.setCoolingOffPeriod(3600)).to.be.revertedWith("Cooling-off below the minimum");
     });

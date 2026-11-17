@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
+import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
+
 /// @notice Minimal read surface of the autonet Substrate.sol this claim rail
 ///         depends on. Under the 2026-07-10 decision (fees-only emission +
 ///         REP-from-earnings), Substrate.sol is a PURE MONEY contract that no
@@ -89,12 +91,12 @@ interface IMintableRepToken {
 ///         is a pure function of ratified earnings computed here) but its code is
 ///         kept in-tree, marked DEPRECATED. scripts/deploy-autonet-rep-claim.js
 ///         emits the exact calldata for both.
-contract AutonetRepClaim {
+contract AutonetRepClaim is Initializable {
     /// @notice The autonet Substrate contract this rail reads earnings from.
-    ISubstrateEarnings public immutable substrate;
+    ISubstrateEarnings public substrate;
 
     /// @notice The RepToken this rail mints. This contract must be a minter on it.
-    IMintableRepToken public immutable repToken;
+    IMintableRepToken public repToken;
 
     /// @dev ATN base unit is 1e6; RepToken is 18-decimal. 1 ATN earned == 1 whole
     ///      REP, so an ATN-base delta scales up by 10**(18-6) = 1e12. Exact:
@@ -116,6 +118,12 @@ contract AutonetRepClaim {
     error LengthMismatch();
     error NothingToClaim();
 
+    /// Deployed once as an implementation; each claim is a clone (EIP-1167) initialized in the
+    /// transaction that creates it (AutonetSetup, or a deploy script)
+    constructor() {
+        _disableInitializers();
+    }
+
     /// @param _substrate       autonet Substrate.sol address (earnings source).
     /// @param _repToken        RepToken address (mint target). This contract must
     ///                         be granted minter rights on it by the timelock (see
@@ -129,18 +137,18 @@ contract AutonetRepClaim {
     ///                         constructor only provides the mechanism.
     ///
     /// @dev    The genesis mint requires this contract to already be a minter on
-    ///         RepToken at construction time. If genesisHolders is empty the
+    ///         RepToken when it is initialized. If genesisHolders is empty the
     ///         minter grant may follow deploy; if non-empty, grant minter rights
-    ///         to the PRECOMPUTED claim address (or deploy as admin) BEFORE the
-    ///         constructor runs, or pass an empty genesis array and seed via a
+    ///         to the PRECOMPUTED claim address (or deploy as admin) BEFORE
+    ///         initialize runs, or pass an empty genesis array and seed via a
     ///         separate governance mint. scripts/deploy-autonet-rep-claim.js
     ///         documents both orderings.
-    constructor(
+    function initialize(
         address _substrate,
         address _repToken,
         address[] memory genesisHolders,
         uint256[] memory genesisAmounts
-    ) {
+    ) external initializer {
         if (_substrate == address(0) || _repToken == address(0)) revert ZeroAddress();
         if (genesisHolders.length != genesisAmounts.length) revert LengthMismatch();
 

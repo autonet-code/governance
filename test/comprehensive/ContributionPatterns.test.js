@@ -2,6 +2,7 @@ const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
 const { passCoolingOff } = require("../helpers/coolingOff");
+const { deployClone } = require("../helpers/clones");
 
 /**
  * Contribution Pattern Tests
@@ -38,8 +39,7 @@ describe("Contribution Pattern Tests", function () {
         nativeProjectImpl = await NativeProjectImpl.deploy();
         const ERC20ProjectImpl = await ethers.getContractFactory("ERC20Project");
         erc20ProjectImpl = await ERC20ProjectImpl.deploy();
-        const Economy = await ethers.getContractFactory("Economy");
-        economy = await Economy.deploy(ARBITRATION_FEE_BPS);
+        economy = await deployClone("Economy", ARBITRATION_FEE_BPS);
         const TestToken = await ethers.getContractFactory("TestToken");
         testToken = await TestToken.deploy();
         const MockRepToken = await ethers.getContractFactory("MockRepToken");

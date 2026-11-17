@@ -166,8 +166,8 @@ Every payout that earns REP pays the platform fee, and the fee is therefore the 
 
 | Path | What |
 |------|------|
-| `contracts/` | Governor (`Dao.sol`), `RepToken`, `Registry`, `Economy`, `EconomyRepClaim`, project escrows (`NativeProject`, `ERC20Project`), Autonet satellites |
-| `contracts/factories/` | `JurisdictionFactory` (every DAO core) plus its sub-factories |
+| `contracts/` | Governor (`Dao.sol`), `JurisdictionTimelock`, `RepToken`, `Registry`, `Economy`, `EconomyRepClaim`, project escrows (`NativeProject`, `ERC20Project`), Autonet satellites, `CloneMaker` |
+| `contracts/factories/` | `JurisdictionFactory`: every DAO core, as clones of implementations deployed once with the suite |
 | `contracts/modules/` | Module standard (`ModuleSetup`, `ModuleRepo`, `ModuleCatalog`, `ModuleProcessor`) and the economy, content court and Autonet setups |
 | `modules/` | Release and build metadata per module |
 | `scripts/` | Deploy and operational scripts; `scripts/indexer-e2e/` is the local end-to-end harness |

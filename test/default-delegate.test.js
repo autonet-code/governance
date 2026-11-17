@@ -1,5 +1,6 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
+const { deployClone } = require("./helpers/clones");
 
 // Tests the suite-level defaultDelegate feature on RepToken:
 //   - auto-delegates on first receipt when a default is set and the recipient
@@ -14,12 +15,8 @@ describe("RepToken defaultDelegate", function () {
 
     beforeEach(async function () {
         [deployer, timelock, execDelegate, buyer, other] = await ethers.getSigners();
-
-        const RegistryFactory = await ethers.getContractFactory("Registry");
-        registry = await RegistryFactory.deploy(timelock.address, deployer.address);
-
-        const RepTokenFactory = await ethers.getContractFactory("RepToken");
-        repToken = await RepTokenFactory.deploy(
+        registry = await deployClone("Registry", timelock.address, deployer.address);
+        repToken = await deployClone("RepToken", 
             "Test Rep", "TREP",
             await registry.getAddress(), timelock.address,
             [], []

@@ -1,6 +1,7 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const { passCoolingOff } = require("./helpers/coolingOff");
+const { deployClone } = require("./helpers/clones");
 
 describe("DAO-Governed Economy", function () {
     let economy, nativeProjectImpl, erc20ProjectImpl, testToken, mockRepToken;
@@ -21,8 +22,7 @@ describe("DAO-Governed Economy", function () {
         erc20ProjectImpl = await ERC20ProjectImpl.deploy();
 
         // 2. Deploy Economy Contract with arbitration fee in basis points
-        const Economy = await ethers.getContractFactory("Economy");
-        economy = await Economy.deploy(ARBITRATION_FEE_BPS);
+        economy = await deployClone("Economy", ARBITRATION_FEE_BPS);
 
         // 3. Deploy Mock ERC20 and Rep Tokens
         const TestToken = await ethers.getContractFactory("TestToken");

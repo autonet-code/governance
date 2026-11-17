@@ -1,6 +1,7 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const { passCoolingOff } = require("./helpers/coolingOff");
+const { deployClone } = require("./helpers/clones");
 
 // Backers' spending is read from closed projects, so REP accrues without a withdrawal.
 describe("Backer spending", function () {
@@ -23,15 +24,15 @@ describe("Backer spending", function () {
 
     beforeEach(async function () {
         [deployer, timelock, author, backer, contractor, arbiter] = await ethers.getSigners();
-        registry = await (await ethers.getContractFactory("Registry")).deploy(timelock.address, deployer.address);
+        registry = await deployClone("Registry", timelock.address, deployer.address);
         const nativeImpl = await (await ethers.getContractFactory("NativeProject")).deploy();
         const erc20Impl = await (await ethers.getContractFactory("ERC20Project")).deploy();
-        economy = await (await ethers.getContractFactory("Economy")).deploy(500);
+        economy = await deployClone("Economy", 500);
         await economy.setImplementations(await nativeImpl.getAddress(), await erc20Impl.getAddress());
-        repToken = await (await ethers.getContractFactory("RepToken")).deploy(
+        repToken = await deployClone("RepToken", 
             "Jurisdiction", "JUR", await registry.getAddress(), timelock.address, [], []);
         await repToken.setAdmin(timelock.address);
-        claim = await (await ethers.getContractFactory("EconomyRepClaim")).deploy(
+        claim = await deployClone("EconomyRepClaim", 
             await economy.getAddress(), await repToken.getAddress(), await registry.getAddress());
         await repToken.connect(timelock).setMinter(await claim.getAddress(), true);
         await economy.setMinCoolingOffPeriod(0); // instant signing in this fixture

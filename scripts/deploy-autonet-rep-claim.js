@@ -22,8 +22,8 @@
 //                                                          //   if never deployed)
 //
 // GENESIS ORDERING NOTE: if you pass a non-empty genesis seed, the claim contract
-// must ALREADY be a minter at construction (its constructor mints the seed). Two
-// options: (a) predeploy grant to the PRECOMPUTED create address, then deploy; or
+// must ALREADY be a minter when it is initialized (initialize mints the seed). Two
+// options: (a) predeploy grant to the PRECOMPUTED clone address, then deploy; or
 // (b) deploy with an EMPTY genesis array and seed via a separate governance mint.
 // This script uses (b) by default (safe on any network); set GENESIS_* to use (a)
 // only where you control the deployer nonce and can pre-grant.
@@ -36,6 +36,7 @@
 //   npx hardhat run scripts/deploy-autonet-rep-claim.js --network <net>
 
 const { ethers } = require("hardhat");
+const { deployInitializedClone } = require("./lib/clone");
 
 async function main() {
     const substrate = process.env.SUBSTRATE_ADDR;
@@ -52,9 +53,9 @@ async function main() {
     const genesisHolders = [];
     const genesisAmounts = [];
 
-    const Claim = await ethers.getContractFactory("AutonetRepClaim");
-    const claim = await Claim.deploy(substrate, repToken, genesisHolders, genesisAmounts);
-    await claim.waitForDeployment();
+    // A clone of the AutonetRepClaim implementation (IMPL_ADDR to reuse one), initialized in its creating transaction
+    const claim = await deployInitializedClone(ethers, "AutonetRepClaim", [substrate, repToken, genesisHolders, genesisAmounts],
+        { impl: process.env.IMPL_ADDR, maker: process.env.CLONE_MAKER_ADDR });
     const claimAddr = await claim.getAddress();
 
     console.log("AutonetRepClaim deployed:", claimAddr);

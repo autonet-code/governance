@@ -2,6 +2,7 @@
 pragma solidity ^0.8.26;
 
 import "./Registry.sol";
+import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 import "@openzeppelin/contracts/utils/Strings.sol";
 
 interface IEconomyProfile {
@@ -28,21 +29,26 @@ interface IClaimRep {
 ///         (absent: 10000, the full amount; read at claim time like the parity). A RepToken minter, granted when the Economy module is
 ///         attached and revoked when it is detached. Claims are tracked here, per Economy, so each
 ///         earning and spending counts once.
-contract EconomyRepClaim {
+contract EconomyRepClaim is Initializable {
     uint256 internal constant PARITY_ONE = 1e18;
     uint256 internal constant BPS = 10000;
     string internal constant REP_RATE_KEY = "jurisdiction.economy.rep_rate_bps";
 
-    IEconomyProfile public immutable economy;
-    IClaimRep public immutable repToken;
-    Registry public immutable registry;
+    IEconomyProfile public economy;
+    IClaimRep public repToken;
+    Registry public registry;
 
     mapping(address => mapping(address => uint256)) public claimedEarnings;
     mapping(address => mapping(address => uint256)) public claimedSpendings;
 
     event ReputationClaimedFromEconomy(address indexed user, uint256 amount);
 
-    constructor(address _economy, address _repToken, address payable _registry) {
+    /// Deployed once as an implementation; each economy module's claim is a clone initialized by EconomySetup
+    constructor() {
+        _disableInitializers();
+    }
+
+    function initialize(address _economy, address _repToken, address payable _registry) external initializer {
         economy = IEconomyProfile(_economy);
         repToken = IClaimRep(_repToken);
         registry = Registry(_registry);

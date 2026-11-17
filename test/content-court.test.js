@@ -1,6 +1,7 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
+const { deployClone } = require("./helpers/clones");
 
 // ContentCourt against a real RepToken. The deployer is the RepToken's admin (to grant the court slasher
 // rights); a plain signer stands in for the governor, another for the timelock and another for the treasury,
@@ -72,10 +73,10 @@ describe("ContentCourt", function () {
 
     beforeEach(async function () {
         [deployer, timelock, treasury, j1, j2, j3, member, outsider] = await ethers.getSigners();
-        rep = await (await ethers.getContractFactory("RepToken")).deploy("Rep", "REP", deployer.address, timelock.address,
+        rep = await deployClone("RepToken", "Rep", "REP", deployer.address, timelock.address,
             [j1.address, j2.address, j3.address, member.address], [REP(300), REP(200), REP(100), REP(400)]);
         // Signers stand in for the governor and timelock, so the lifecycle floor is just the 2-day buffer
-        court = await (await ethers.getContractFactory("ContentCourt")).deploy(
+        court = await deployClone("ContentCourt", 
             await rep.getAddress(), deployer.address, timelock.address, treasury.address, PARAMS);
         await rep.setSlasher(await court.getAddress(), true);
         await court.connect(timelock).setLabel("spam", true);
@@ -103,8 +104,9 @@ describe("ContentCourt", function () {
             expect(await court.holderOf(key.address, bound - 1n)).to.equal(ethers.ZeroAddress);
             expect(await court.holderOf(key.address, bound)).to.equal(member.address);
             await expect(court.connect(outsider).revokeLabelKey(key.address)).to.be.revertedWithCustomError(court, "NotHolder");
-            await court.connect(member).revokeLabelKey(key.address);
-            const t = BigInt(await time.latest());
+            // The revocation's own block: an interval-mined block can follow before the next read
+            const r = await (await court.connect(member).revokeLabelKey(key.address)).wait();
+            const t = BigInt((await ethers.provider.getBlock(r.blockNumber)).timestamp);
             expect(await court.holderOf(key.address, t)).to.equal(member.address); // labels before now stay attributable
             expect(await court.holderOf(key.address, t + 1n)).to.equal(ethers.ZeroAddress);
             await expect(bindKey(member, key)).to.be.revertedWithCustomError(court, "KeyRevoked");

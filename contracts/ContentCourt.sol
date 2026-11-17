@@ -5,6 +5,7 @@ import "./ProposalLifecycle.sol";
 import "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 
 /// @notice The parts of the jurisdiction RepToken the verdicts need: snapshots and slashing.
 interface IContentCourtRep {
@@ -35,7 +36,7 @@ interface IContentCourtRep {
 ///         winning jurors by weight, so no REP is created. The verdict becomes the pair's on-chain
 ///         `standing`, which clients apply over their own tally. The deposit returns to the opener unless
 ///         the verdict went against them (or the case lapsed), in which case it goes to the treasury.
-contract ContentCourt is EIP712, ReentrancyGuard {
+contract ContentCourt is EIP712, ReentrancyGuard, Initializable {
     enum Stage { None, Commit, Reveal, Cooling, Finalizing, Done }
     enum Verdict { None, Applies, Rejected, Void }
 
@@ -107,10 +108,10 @@ contract ContentCourt is EIP712, ReentrancyGuard {
         keccak256("Label(bytes32 subject,bytes32 label,uint16 value,uint48 issuedAt)");
     bytes32 public constant KEY_GRANT_TYPEHASH = keccak256("KeyGrant(address holder,uint48 validUntil)");
 
-    IContentCourtRep public immutable rep;
-    address public immutable governor; // with the timelock, the proposal lifecycle that floors the appeal window
-    address public immutable timelock;
-    address payable public immutable treasury;
+    IContentCourtRep public rep;
+    address public governor; // with the timelock, the proposal lifecycle that floors the appeal window
+    address public timelock;
+    address payable public treasury;
 
     uint256 public caseDeposit;
     uint256 public thresholdBps;
@@ -169,8 +170,15 @@ contract ContentCourt is EIP712, ReentrancyGuard {
     error BadParams();
     error TransferFailed();
 
-    constructor(address _rep, address _governor, address _timelock, address payable _treasury, Params memory p)
-        EIP712("ContentCourt", "1")
+    /// Deployed once as an implementation; each installation is a clone (EIP-1167) that
+    /// ContentCourtSetup initializes in the same transaction. The EIP-712 name and version are the
+    /// same for every clone, and the domain separator is rebuilt from the clone's own address.
+    constructor() EIP712("ContentCourt", "1") {
+        _disableInitializers();
+    }
+
+    function initialize(address _rep, address _governor, address _timelock, address payable _treasury, Params memory p)
+        external initializer
     {
         rep = IContentCourtRep(_rep);
         governor = _governor;

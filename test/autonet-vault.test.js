@@ -1,5 +1,6 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
+const { deployClone } = require("./helpers/clones");
 
 describe("AutonetVault", function () {
     let deployer, dao, buyer, attacker;
@@ -28,8 +29,7 @@ describe("AutonetVault", function () {
 
         // Registry: owner = dao (so dao can set parity via editRegistry),
         // wrapper = deployer (unused here).
-        const Registry = await ethers.getContractFactory("Registry");
-        registry = await Registry.deploy(dao.address, deployer.address);
+        registry = await deployClone("Registry", dao.address, deployer.address);
         const registryAddr = await registry.getAddress();
 
         // ATN: the EXTERNAL Autonet network token (mock Substrate, 6-dec).
@@ -43,7 +43,7 @@ describe("AutonetVault", function () {
 
         // Deploy the AutonetVault.
         const Vault = await ethers.getContractFactory("AutonetVault");
-        vault = await Vault.deploy(
+        vault = await deployClone("AutonetVault", 
             atnAddr,
             registryAddr,
             dao.address // admin (timelock in prod)
@@ -288,13 +288,13 @@ describe("AutonetVault", function () {
             const atnAddr = await atn.getAddress();
 
             await expect(
-                Vault.deploy(ethers.ZeroAddress, registryAddr, dao.address)
+                deployClone("AutonetVault", ethers.ZeroAddress, registryAddr, dao.address)
             ).to.be.revertedWithCustomError(Vault, "ZeroAddress");
             await expect(
-                Vault.deploy(atnAddr, ethers.ZeroAddress, dao.address)
+                deployClone("AutonetVault", atnAddr, ethers.ZeroAddress, dao.address)
             ).to.be.revertedWithCustomError(Vault, "ZeroAddress");
             await expect(
-                Vault.deploy(atnAddr, registryAddr, ethers.ZeroAddress)
+                deployClone("AutonetVault", atnAddr, registryAddr, ethers.ZeroAddress)
             ).to.be.revertedWithCustomError(Vault, "ZeroAddress");
         });
     });

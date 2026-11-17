@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
-import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
-import {ERC20Permit} from "@openzeppelin/contracts/token/ERC20/extensions/ERC20Permit.sol";
-import {ERC20Votes} from "@openzeppelin/contracts/token/ERC20/extensions/ERC20Votes.sol";
-import {Nonces} from "@openzeppelin/contracts/utils/Nonces.sol";
+import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
+import {ERC20Upgradeable} from "@openzeppelin/contracts-upgradeable/token/ERC20/ERC20Upgradeable.sol";
+import {ERC20PermitUpgradeable} from "@openzeppelin/contracts-upgradeable/token/ERC20/extensions/ERC20PermitUpgradeable.sol";
+import {ERC20VotesUpgradeable} from "@openzeppelin/contracts-upgradeable/token/ERC20/extensions/ERC20VotesUpgradeable.sol";
+import {NoncesUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/NoncesUpgradeable.sol";
 import {IAdminToken} from "./IAdminToken.sol";
 import {Registry} from "./Registry.sol";
 import "@openzeppelin/contracts/utils/Strings.sol";
@@ -18,7 +19,9 @@ interface IAgentOwnerSource {
 
 // RepToken is the specialized governance token for the Jurisdiction DAO. Reputation is created
 // only by its minters (the Economy module's EconomyRepClaim, the Autonet REP claim...), which the DAO grants and revokes, so no source of reputation is built in.
-contract RepToken is ERC20, ERC20Permit, ERC20Votes, IAdminToken, IJurisdictionData {
+// Deployed once as an implementation; every DAO gets a clone (EIP-1167) initialized by the
+// JurisdictionFactory in the same transaction.
+contract RepToken is Initializable, ERC20Upgradeable, ERC20PermitUpgradeable, ERC20VotesUpgradeable, IAdminToken, IJurisdictionData {
     using Checkpoints for Checkpoints.Trace208;
 
     address public admin;
@@ -58,8 +61,8 @@ contract RepToken is ERC20, ERC20Permit, ERC20Votes, IAdminToken, IJurisdictionD
     event Reassigned(address indexed slasher, address indexed to, uint256 amount);
     event AutoDelegated(address indexed account, address indexed delegatee);
 
-    address payable public immutable registryAddress;
-    address public immutable timelockAddress;
+    address payable public registryAddress;
+    address public timelockAddress;
 
     mapping(address => Checkpoints.Trace208) private _balanceHistory;
 
@@ -77,7 +80,7 @@ contract RepToken is ERC20, ERC20Permit, ERC20Votes, IAdminToken, IJurisdictionD
         uint16 delegateBarBps; // delegate pool: the bar, fixed at the start
     }
 
-    uint16 public delegateBarBps = 100; // 1% of all REP
+    uint16 public delegateBarBps; // 1% of all REP from initialize
 
     uint256 public currentRewardEpoch;
     mapping(uint256 => RewardEpoch) public rewardEpochs;
@@ -89,21 +92,29 @@ contract RepToken is ERC20, ERC20Permit, ERC20Votes, IAdminToken, IJurisdictionD
     event RewardClaimed(address indexed account, uint256 indexed epochId, uint256 amount);
     event DelegateBarSet(uint16 delegateBarBps);
 
-    constructor(
+    /// The implementation can't be initialized: only its clones are
+    constructor() {
+        _disableInitializers();
+    }
+
+    /// The caller (the JurisdictionFactory) becomes the admin until it hands the token to the timelock
+    function initialize(
         string memory name,
         string memory symbol,
         address payable _registryAddress,
         address _timelockAddress,
         address[] memory initialMembers,
         uint256[] memory initialAmounts
-    )
-        ERC20(name, symbol)
-        ERC20Permit(name)
-    {
+    ) external initializer {
+        __ERC20_init(name, symbol);
+        __ERC20Permit_init(name);
+        __ERC20Votes_init();
         require(_registryAddress != address(0) && _timelockAddress != address(0), "RepToken: Invalid addresses");
+        require(initialMembers.length == initialAmounts.length, "RepToken: member and amount arrays must have the same length");
         registryAddress = _registryAddress;
         timelockAddress = _timelockAddress;
-        admin = msg.sender; // THE FIX: Set initial admin to the deployer (the RepTokenFactory)
+        admin = msg.sender;
+        delegateBarBps = 100;
 
         for (uint i = 0; i < initialMembers.length; i++) {
             _mint(initialMembers[i], initialAmounts[i]);
@@ -312,7 +323,7 @@ contract RepToken is ERC20, ERC20Permit, ERC20Votes, IAdminToken, IJurisdictionD
         emit Reassigned(msg.sender, to, amount);
     }
 
-    function _update(address from, address to, uint256 value) internal override(ERC20, ERC20Votes) {
+    function _update(address from, address to, uint256 value) internal override(ERC20Upgradeable, ERC20VotesUpgradeable) {
         super._update(from, to, value);
         uint48 timestamp = clock();
         if (from != address(0)) {
@@ -339,7 +350,7 @@ contract RepToken is ERC20, ERC20Permit, ERC20Votes, IAdminToken, IJurisdictionD
         }
     }
     
-    function nonces(address owner) public view override(ERC20Permit, Nonces) returns (uint256) { return super.nonces(owner); }
+    function nonces(address owner) public view override(ERC20PermitUpgradeable, NoncesUpgradeable) returns (uint256) { return super.nonces(owner); }
 
     // REP is earned, so voting weight can't be bought: it only moves by mint, burn and slash
     function transfer(address, uint256) public pure override returns (bool) {

@@ -3,6 +3,7 @@ const { ethers } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
 
 const { autonet, registerAgent, anchorArgs } = require("./helpers/autonet");
+const { deployClone } = require("./helpers/clones");
 
 // ToolBond against the real Substrate, a RepToken and a Registry holding the charter. The deployer is
 // the Substrate's vault minter (to fund accounts with ATN), the RepToken's admin (to grant the bond
@@ -95,13 +96,13 @@ describe("ToolBond", function () {
     beforeEach(async function () {
         [deployer, timelock, author, a1, a2, a3, outsider] = await ethers.getSigners();
         anchors = 0;
-        rep = await (await ethers.getContractFactory("RepToken")).deploy("Rep", "REP", deployer.address, timelock.address,
+        rep = await deployClone("RepToken", "Rep", "REP", deployer.address, timelock.address,
             [a1.address, a2.address, a3.address, author.address], [REP(300), REP(200), REP(100), REP(400)]);
-        registry = await (await ethers.getContractFactory("Registry")).deploy(deployer.address, ethers.ZeroAddress);
+        registry = await deployClone("Registry", deployer.address, ethers.ZeroAddress);
         await registry.editRegistry("jurisdiction.autonet.charter", CHARTER);
         treasury = await registry.getAddress();
         substrate = await autonet("Substrate", deployer).deploy(ethers.ZeroAddress, deployer.address, timelock.address, ethers.ZeroAddress, ethers.ZeroHash, "Test ATN", "TSTATN", 250, 5000);
-        bond = await (await ethers.getContractFactory("ToolBond")).deploy(await substrate.getAddress(),
+        bond = await deployClone("ToolBond", await substrate.getAddress(),
             await rep.getAddress(), treasury, timelock.address, PARAMS);
         await rep.setSlasher(await bond.getAddress(), true);
 

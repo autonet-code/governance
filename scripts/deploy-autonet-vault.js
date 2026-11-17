@@ -37,6 +37,7 @@
 //   1 DAI  (18d) -> 1 ATN: parity = 1e18
 
 const { ethers } = require("hardhat");
+const { deployInitializedClone } = require("./lib/clone");
 
 async function main() {
     const atn = process.env.ATN_ADDR;
@@ -55,9 +56,9 @@ async function main() {
     console.log("Registry   :", registry);
     console.log("Admin (timelock):", admin);
 
-    const Vault = await ethers.getContractFactory("AutonetVault");
-    const vault = await Vault.deploy(atn, registry, admin);
-    await vault.waitForDeployment();
+    // A clone of the AutonetVault implementation (IMPL_ADDR to reuse one), initialized in its creating transaction
+    const vault = await deployInitializedClone(ethers, "AutonetVault", [atn, registry, admin],
+        { impl: process.env.IMPL_ADDR, maker: process.env.CLONE_MAKER_ADDR });
     const vaultAddr = await vault.getAddress();
 
     console.log("\nAutonetVault deployed:", vaultAddr);

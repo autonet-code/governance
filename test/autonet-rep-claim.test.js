@@ -2,6 +2,7 @@ const { expect } = require("chai");
 const { ethers } = require("hardhat");
 
 const { autonet, mintLeaf, submitAnchor, registerAgent } = require("./helpers/autonet");
+const { deployClone, predictClone } = require("./helpers/clones");
 
 // AutonetRepClaim: REP as pull claims on autonet earnings (docs/tool_substrate.md
 // "Decision (2026-07-10): fees-only emission + REP-from-earnings"). Reads the two
@@ -39,28 +40,24 @@ describe("AutonetRepClaim", function () {
     }
 
     async function deployRepToken() {
-        const Registry = await ethers.getContractFactory("Registry");
-        registry = await Registry.deploy(timelock.address, deployer.address);
-        const RepToken = await ethers.getContractFactory("RepToken");
+        registry = await deployClone("Registry", timelock.address, deployer.address);
         // No initial members.
-        return RepToken.deploy(
+        return deployClone("RepToken", 
             "Jurisdiction Token", "JUR",
             await registry.getAddress(), timelock.address,
             [], []
         );
     }
 
-    // Deploy an AutonetRepClaim, granting it minter rights BEFORE construction so
-    // any genesis mint in its constructor can succeed. We predict the create
-    // address from the deployer nonce and setMinter it first.
+    // Deploy an AutonetRepClaim clone, granting it minter rights BEFORE it is
+    // initialized so any genesis mint in initialize can succeed. We predict the
+    // clone's address and setMinter it first.
     async function deployClaim(genesisHolders, genesisAmounts) {
-        const nonce = await ethers.provider.getTransactionCount(deployer.address);
-        const predicted = ethers.getCreateAddress({ from: deployer.address, nonce });
+        const predicted = await predictClone(deployer.address);
         // Grant minter to the predicted address first (timelock-gated in prod;
         // here the timelock signer performs it directly).
         await repToken.connect(timelock).setMinter(predicted, true);
-        const Claim = await ethers.getContractFactory("AutonetRepClaim");
-        const c = await Claim.connect(deployer).deploy(
+        const c = await deployClone("AutonetRepClaim", 
             await substrate.getAddress(),
             await repToken.getAddress(),
             genesisHolders,
@@ -255,19 +252,18 @@ describe("AutonetRepClaim", function () {
     it("genesis: rejects length mismatch and zero holder", async function () {
         const Claim = await ethers.getContractFactory("AutonetRepClaim");
         await expect(
-            Claim.connect(deployer).deploy(
+            deployClone("AutonetRepClaim", 
                 await substrate.getAddress(), await repToken.getAddress(),
                 [gen1.address], [ethers.parseEther("1"), ethers.parseEther("2")]
             )
         ).to.be.revertedWithCustomError(Claim, "LengthMismatch");
 
         // Zero holder: must grant minter to predicted addr first so we reach the
-        // constructor loop (not the minter gate).
-        const nonce = await ethers.provider.getTransactionCount(deployer.address);
-        const predicted = ethers.getCreateAddress({ from: deployer.address, nonce });
+        // initializer loop (not the minter gate).
+        const predicted = await predictClone(deployer.address);
         await repToken.connect(timelock).setMinter(predicted, true);
         await expect(
-            Claim.connect(deployer).deploy(
+            deployClone("AutonetRepClaim", 
                 await substrate.getAddress(), await repToken.getAddress(),
                 [ethers.ZeroAddress], [ethers.parseEther("1")]
             )
@@ -278,8 +274,7 @@ describe("AutonetRepClaim", function () {
         // Deploy a claim WITHOUT granting minter rights (empty genesis so the
         // constructor doesn't need to mint), then a claim() must revert on the
         // RepToken minter gate.
-        const Claim = await ethers.getContractFactory("AutonetRepClaim");
-        const ungranted = await Claim.connect(deployer).deploy(
+        const ungranted = await deployClone("AutonetRepClaim", 
             await substrate.getAddress(), await repToken.getAddress(), [], []
         );
         await earnPool(agentA, 3n * ONE_ATN);

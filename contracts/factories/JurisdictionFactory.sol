@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
-import "./InfrastructureFactory.sol";
-import "./DAOFactory.sol";
-import "./RepTokenFactory.sol";
+import {Clones} from "@openzeppelin/contracts/proxy/Clones.sol";
+import {IVotes} from "@openzeppelin/contracts/governance/utils/IVotes.sol";
+import {TimelockControllerUpgradeable} from "@openzeppelin/contracts-upgradeable/governance/TimelockControllerUpgradeable.sol";
 import "../Registry.sol";
+import "../RepToken.sol";
+import "../Dao.sol";
+import "../JurisdictionTimelock.sol";
 import "../IAdminToken.sol";
 import "../modules/ModuleProcessor.sol";
-import "@openzeppelin/contracts/governance/TimelockController.sol";
 
 /// @title JurisdictionFactory
 /// @notice Creates every DAO: a core of Governor, TimelockController, Registry and governance token
@@ -22,6 +24,10 @@ import "@openzeppelin/contracts/governance/TimelockController.sol";
 ///         Registry's owner, which is what lets it attach modules without a proposal; it executes
 ///         a module's actions only against that DAO's own token and Registry. A pending core can
 ///         be finalized only by the account that deployed it.
+///
+///         The core's four contracts are clones (EIP-1167) of implementations deployed once with the
+///         suite, each initialized here in the same transaction that creates it: a DAO costs a few
+///         small proxies instead of four full contracts.
 contract JurisdictionFactory {
     struct CoreParams {
         string name;
@@ -48,10 +54,14 @@ contract JurisdictionFactory {
         CoreParams params;
     }
 
-    InfrastructureFactory public immutable infrastructureFactory;
-    DAOFactory public immutable daoFactory;
-    RepTokenFactory public immutable repTokenFactory;
+    address public immutable timelockImplementation;
+    address public immutable registryImplementation;
+    address public immutable tokenImplementation;
+    address public immutable governorImplementation;
     ModuleProcessor public immutable processor;
+
+    /// Default share of all REP a constitutional proposal needs (two thirds)
+    uint256 public constant DEFAULT_SUPERMAJORITY_BPS = 6667;
 
     mapping(address => Pending) private _pending; // by registry
 
@@ -80,14 +90,16 @@ contract JurisdictionFactory {
     error BadParams();
 
     constructor(
-        InfrastructureFactory _infra,
-        DAOFactory _dao,
-        RepTokenFactory _rep,
+        address _timelockImplementation,
+        address _registryImplementation,
+        address _tokenImplementation,
+        address _governorImplementation,
         ModuleProcessor _processor
     ) {
-        infrastructureFactory = _infra;
-        daoFactory = _dao;
-        repTokenFactory = _rep;
+        timelockImplementation = _timelockImplementation;
+        registryImplementation = _registryImplementation;
+        tokenImplementation = _tokenImplementation;
+        governorImplementation = _governorImplementation;
         processor = _processor;
     }
 
@@ -97,15 +109,18 @@ contract JurisdictionFactory {
     }
 
     function deployCore(CoreParams calldata p) public returns (Core memory core) {
-        if (p.initialMembers.length != p.initialAmounts.length) revert BadParams();
-        core.timelock = infrastructureFactory.deployTimelock(address(this), p.executionDelay);
-        core.registry = payable(infrastructureFactory.deployRegistry(address(this), address(0)));
-        core.token = repTokenFactory.deployRepToken(p.name, p.symbol, core.registry, core.timelock,
-            p.initialMembers, p.initialAmounts);
-        uint256[] memory settings = new uint256[](5);
-        (settings[0], settings[1], settings[2], settings[3], settings[4]) =
-            (p.votingDelay, p.votingPeriod, p.proposalThreshold, p.quorumFraction, p.supermajorityBps);
-        core.governor = daoFactory.deployDAO(core.token, core.timelock, p.name, settings);
+        if (p.initialMembers.length != p.initialAmounts.length || p.executionDelay > type(uint32).max) revert BadParams();
+        // This factory holds the timelock's admin role, the Registry and the token until finalize
+        core.timelock = Clones.clone(timelockImplementation);
+        JurisdictionTimelock(payable(core.timelock)).initialize(p.executionDelay, new address[](0), new address[](0), address(this));
+        core.registry = payable(Clones.clone(registryImplementation));
+        Registry(core.registry).initialize(address(this), address(0));
+        core.token = Clones.clone(tokenImplementation);
+        RepToken(core.token).initialize(p.name, p.symbol, core.registry, core.timelock, p.initialMembers, p.initialAmounts);
+        core.governor = Clones.clone(governorImplementation);
+        HomebaseDAO(payable(core.governor)).initialize(IVotes(core.token), TimelockControllerUpgradeable(payable(core.timelock)),
+            p.name, p.votingDelay, p.votingPeriod, p.proposalThreshold, p.quorumFraction, address(this),
+            p.supermajorityBps == 0 ? DEFAULT_SUPERMAJORITY_BPS : p.supermajorityBps);
         Registry(core.registry).setJurisdictionAddress(core.token);
 
         Pending storage pend = _pending[core.registry];
@@ -141,7 +156,7 @@ contract JurisdictionFactory {
 
         IAdminToken(core.token).setAdmin(core.timelock);
         registry.transferOwnership(core.timelock);
-        TimelockController timelock = TimelockController(payable(core.timelock));
+        TimelockControllerUpgradeable timelock = TimelockControllerUpgradeable(payable(core.timelock));
         timelock.grantRole(timelock.PROPOSER_ROLE(), core.governor);
         timelock.grantRole(timelock.CANCELLER_ROLE(), core.governor);
         timelock.grantRole(timelock.EXECUTOR_ROLE(), address(0));

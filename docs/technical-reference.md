@@ -1,6 +1,6 @@
 # Technical Reference
 
-Per-contract API for the production suite: key functions, parameters, constants, events and access control. Signatures are taken from the current source. Autonet satellites are covered in [autonet.md](autonet.md); deployed addresses and scripts in [deployments.md](deployments.md); the threat model in [security.md](security.md).
+Per-contract API for the production suite: key functions, parameters, constants, events and access control. Signatures are taken from the current source. The core contracts and the module contracts are EIP-1167 clones: where a section shows `initialize(...)`, the implementation's constructor calls `_disableInitializers()`, and each clone is initialized in the transaction that creates it ([architecture.md](architecture.md#implementations-and-clones)). Autonet satellites are covered in [autonet.md](autonet.md); deployed addresses and scripts in [deployments.md](deployments.md); the threat model in [security.md](security.md).
 
 - [Roles after deployment](#roles-after-deployment)
 - [HomebaseDAO](#homebasedao) · [RepToken](#reptoken) · [Registry](#registry) · [Economy](#economy) · [EconomyRepClaim](#economyrepclaim) · [NativeProject / ERC20Project](#nativeproject--erc20project)
@@ -11,8 +11,8 @@ Per-contract API for the production suite: key functions, parameters, constants,
 
 | Contract | Privileged party after finalize | Notes |
 |----------|----------------------------------|-------|
-| TimelockController | `PROPOSER_ROLE`, `CANCELLER_ROLE`: the governor. `EXECUTOR_ROLE`: `address(0)` (anyone). Factory's `DEFAULT_ADMIN_ROLE` revoked | All governance actions are timelock calls |
-| RepToken | `admin` = timelock; `timelockAddress` immutable (the timelock); `minters` and `slashers` granted by modules or proposals | See the old-factory caveat below |
+| TimelockController (`JurisdictionTimelock`) | `PROPOSER_ROLE`, `CANCELLER_ROLE`: the governor. `EXECUTOR_ROLE`: `address(0)` (anyone). Factory's `DEFAULT_ADMIN_ROLE` revoked | All governance actions are timelock calls |
+| RepToken | `admin` = timelock; `timelockAddress` set once at initialization (the timelock); `minters` and `slashers` granted by modules or proposals | See the old-factory caveat below |
 | Registry | `owner` = timelock; `wrapper` = `address(0)`; `jurisdictionAddress` = the token | Old standard-factory DAOs have the factory as `wrapper` |
 | Economy | `timelockAddress` set once by `setDaoAddresses` (inside `EconomySetup.prepareInstallation`); `admin` frozen | `economy` module |
 | Projects | `daoTimelock`, `daoGovernor` copied at initialization | |
@@ -21,13 +21,15 @@ Per-contract API for the production suite: key functions, parameters, constants,
 
 ## HomebaseDAO
 
-`contracts/Dao.sol`. OpenZeppelin Governor with `GovernorSettings`, `GovernorCountingSimple`, `GovernorVotes`, `GovernorVotesQuorumFraction`, `GovernorTimelockControl`, `GovernorSuperQuorum`, plus early decision, options mode and constitutional proposals ([governance.md](governance.md)).
+`contracts/Dao.sol`. OpenZeppelin Governor with `GovernorSettings`, `GovernorCountingSimple`, `GovernorVotes`, `GovernorVotesQuorumFraction`, `GovernorTimelockControl`, `GovernorSuperQuorum` (their `-Upgradeable` variants from `@openzeppelin/contracts-upgradeable` 5.4.0), plus early decision, options mode and constitutional proposals ([governance.md](governance.md)).
 
 ```solidity
-constructor(IVotes _token, TimelockController _timelock, string memory name,
-            uint48 minsDelay, uint32 minsVoting, uint256 pThreshold, uint8 qvrm,
-            address _launcher, uint256 _supermajorityBps)
+function initialize(IVotes _token, TimelockControllerUpgradeable _timelock, string memory name,
+                    uint48 minsDelay, uint32 minsVoting, uint256 pThreshold, uint8 qvrm,
+                    address _launcher, uint256 _supermajorityBps) external initializer
 ```
+
+`launcher` (the factory, which may approve option sources until the handover) is set once here.
 
 - `supermajorityBps()` (5001..10000): the share of all REP at the snapshot a protected proposal needs. `setSupermajority(bps)`: governance only, and itself protected. Emits `SupermajoritySet(oldBps, newBps)`.
 - `proposalSupermajority(proposalId)`: the threshold fixed for a protected proposal at `propose`, 0 for an ordinary one. Protected: any call to the timelock or the governor, any call to the token but `startPassiveEpoch`, `startDelegateEpoch` and `setDelegateBar`, and Registry edits of `jurisdiction.autonet.charter`, `jurisdiction.autonet.epoch_rules`, `jurisdiction.economy.rep_rate_bps` and the daemons' contract addresses `jurisdiction.autonet.substrate`, `.rep_token`, `.tool_bond`, `.dao` and `.timelock`. `propose` emits `ProposalSupermajority(proposalId, bps)` for each protected proposal.
@@ -40,14 +42,14 @@ constructor(IVotes _token, TimelockController _timelock, string memory name,
 
 ## RepToken
 
-`contracts/RepToken.sol`. `ERC20, ERC20Permit, ERC20Votes`, 18 decimals, timestamp clock.
+`contracts/RepToken.sol`. `ERC20Upgradeable, ERC20PermitUpgradeable, ERC20VotesUpgradeable`, 18 decimals, timestamp clock.
 
 ```solidity
-constructor(string name, string symbol, address payable _registryAddress, address _timelockAddress,
-            address[] initialMembers, uint256[] initialAmounts)
+function initialize(string name, string symbol, address payable _registryAddress, address _timelockAddress,
+                    address[] initialMembers, uint256[] initialAmounts) external initializer   // admin = msg.sender
 ```
 
-State: `admin`, `registryAddress` (immutable), `timelockAddress` (immutable), `defaultDelegate`, `autoDelegateExempt[account]`, `minters[account]`, `slashers[account]`, `slashedCredit[slasher]`. RepToken has no Economy link; see [EconomyRepClaim](#economyrepclaim).
+State: `admin`, `registryAddress` and `timelockAddress` (set once in `initialize`, no setter), `defaultDelegate`, `autoDelegateExempt[account]`, `minters[account]`, `slashers[account]`, `slashedCredit[slasher]`. RepToken has no Economy link; see [EconomyRepClaim](#economyrepclaim).
 
 ### Access control
 
@@ -96,7 +98,7 @@ On any receipt, if `defaultDelegate != 0`, the recipient is not the default dele
 `contracts/Registry.sol`. Treasury (native, ERC20, ERC721) and string key-value store. `ReentrancyGuard`.
 
 ```solidity
-constructor(address _owner, address _wrapper)
+function initialize(address _owner, address _wrapper) external initializer   // windowDuration = 7 days
 ```
 
 | Function | Caller | Notes |
@@ -126,7 +128,7 @@ Spend guard: a fixed (not sliding) window per token. Worst case across a boundar
 `contracts/Economy.sol`. Deploys project clones (`Clones.clone`) and keeps the earnings/spendings ledgers that RepToken reads.
 
 ```solidity
-constructor(uint _arbitrationFeeBps)   // admin = msg.sender
+function initialize(uint _arbitrationFeeBps) external initializer   // admin = msg.sender (EconomySetup)
 ```
 
 ### Admin and governance handover
@@ -180,10 +182,10 @@ It calls the `ProposalLifecycle` library (`contracts/ProposalLifecycle.sol`), wh
 
 ## EconomyRepClaim
 
-`contracts/EconomyRepClaim.sol`. One per Economy, deployed by `EconomySetup` and granted RepToken minter rights when the `economy` module is attached (revoked on detach). Registry key `jurisdiction.economy.rep_claim`.
+`contracts/EconomyRepClaim.sol`. One per Economy, cloned and initialized by `EconomySetup` and granted RepToken minter rights when the `economy` module is attached (revoked on detach). Registry key `jurisdiction.economy.rep_claim`.
 
 ```solidity
-constructor(address _economy, address _repToken, address payable _registry)
+function initialize(address _economy, address _repToken, address payable _registry) external initializer
 function claim() external returns (uint256 amount)
 function claimable(address user) external view returns (uint256 amount)
 mapping(address => mapping(address => uint256)) public claimedEarnings;   // [user][token]
@@ -248,9 +250,13 @@ struct CoreParams {
     uint32 votingPeriod;         // minutes
     uint256 proposalThreshold;
     uint8 quorumFraction;        // percent of supply
-    uint256 executionDelay;      // seconds (timelock min delay)
+    uint256 executionDelay;      // seconds (timelock min delay), at most type(uint32).max
+    uint256 supermajorityBps;    // constitutional bar, 5001..10000; 0 = DEFAULT_SUPERMAJORITY_BPS (6667)
 }
 struct ModuleRef { IModuleSetup setup; uint256 id; }
+
+constructor(address _timelockImplementation, address _registryImplementation, address _tokenImplementation,
+            address _governorImplementation, ModuleProcessor _processor)   // immutables of the same names, and processor
 
 function deploy(CoreParams calldata, string[] calldata keys, string[] calldata values) external returns (Core memory)
 function deployCore(CoreParams calldata) public returns (Core memory)
@@ -258,10 +264,10 @@ function finalize(Core memory core, ModuleRef[] memory modules, string[] calldat
 function pendingOf(address registry) external view returns (address originator, Core memory core)
 ```
 
-- `deployCore`: Timelock (admin = factory), Registry (owner = factory, no wrapper), token (RepToken with `timelockAddress` = the Timelock), Governor, `setJurisdictionAddress(token)`. Records the pending core under its Registry, bound to `msg.sender`. Emits `CoreDeployed`.
+- `deployCore`: clones each implementation (EIP-1167) and initializes it in the same transaction: Timelock (admin = factory), Registry (owner = factory, no wrapper), token (RepToken with `timelockAddress` = the Timelock, admin = factory), Governor (`launcher` = factory, `supermajorityBps` or `DEFAULT_SUPERMAJORITY_BPS`), then `setJurisdictionAddress(token)`. Records the pending core under its Registry, bound to `msg.sender`. Emits `CoreDeployed`.
 - `finalize`: originator only. Writes `keys`/`values`, then for each module in order runs `ModuleProcessor.checkInstall`, executes its `install` actions (only against this token or Registry), writes its entries and emits `ModuleAttached`. Then token admin and Registry ownership to the timelock, governor gets `PROPOSER_ROLE` and `CANCELLER_ROLE`, `EXECUTOR_ROLE` to `address(0)`, factory admin role revoked. Emits `NewDaoCreated` and deletes the pending entry.
 - `deploy`: `deployCore` plus `finalize` with no modules.
-- Errors: `BadParams` (member and amount lengths differ), `NotPending`, `NotOriginator`, `WrongCore`, `ForeignTarget(target)`, `ActionFailed(index)`.
+- Errors: `BadParams` (member and amount lengths differ, or `executionDelay > type(uint32).max`), `NotPending`, `NotOriginator`, `WrongCore`, `ForeignTarget(target)`, `ActionFailed(index)`.
 
 ### Modules
 
@@ -291,17 +297,17 @@ function uninstallCalls(IModuleSetup setup, uint256 id) external view returns (a
 
 - `ModuleRepo(name, maintainer)`: `createVersion(release, setup, buildMetadata, releaseMetadata)` (owner), `updateReleaseMetadata`, `getVersion(release, build)`, `latestVersion()`, `versionOf(setup)`, `isPublished(setup)`.
 - `ModuleCatalog`: `register(repo)`, `remove(name)` (owner, the curator), `names()`, `isPublished(setup)`.
-- Setups: `EconomySetup(nativeProjectImpl, erc20ProjectImpl, minCoolingOffPeriod)` (deploy scripts pass 60 s on chain 31337, 1 day elsewhere) with `data = abi.encode(EconomySetup.Params)` and `claimOf(id)`; `ContentCourtSetup` with `data = abi.encode(ContentCourt.Params)`; `AutonetSetup(5 code blobs)` with `data = abi.encode(AutonetParams, ToolBond.Params)` and `deploymentOf(id)` ([autonet.md](autonet.md#genesis-autonetsetup)).
+- Setups: `EconomySetup(economyImpl, claimImpl, nativeProjectImpl, erc20ProjectImpl, minCoolingOffPeriod)` (deploy scripts pass 60 s on chain 31337, 1 day elsewhere) with `data = abi.encode(EconomySetup.Params)` and `claimOf(id)`; `ContentCourtSetup(courtImpl)` with `data = abi.encode(ContentCourt.Params)`; `AutonetSetup(substrateCode, serviceRegistryCode, paymentChannelCode, anchorElectionCode, toolBondImpl, vaultImpl, repClaimImpl)` (four code blobs and three implementations) with `data = abi.encode(AutonetParams, ToolBond.Params)` and `deploymentOf(id)` ([autonet.md](autonet.md#genesis-autonetsetup)). Each `*Impl` is an implementation the setup clones and initializes in `prepareInstallation`.
 - No published module declares a dependency; `Dependency` and the checks below are there for future modules.
 - ModuleProcessor errors: `NotPublished`, `WrongCore`, `NotAJurisdiction`, `AlreadyAttached`, `NotAttached`, `MissingDependency(name)`, `HasDependents(name)`.
 
-### Sub-factories
+### Implementations and CloneMaker
 
-| Factory | Function |
+| Contract | Notes |
 |---------|----------|
-| `InfrastructureFactory` | `deployTimelock(address admin, uint256 executionDelay)`, `deployRegistry(address initialOwner, address wrapperAddress)` |
-| `DAOFactory` | `deployDAO(address token, address timelock, string name, uint[] daoSettings)`; emits `Deployed` |
-| `RepTokenFactory` | `deployRepToken(name, symbol, registry, timelock, members, amounts, transferrable)`; hands admin to the caller |
+| `JurisdictionTimelock` | `contracts/JurisdictionTimelock.sol`. OpenZeppelin `TimelockControllerUpgradeable`; `initialize(uint256 minDelay, address[] proposers, address[] executors, address admin)` |
+| `Registry`, `RepToken`, `HomebaseDAO` | The other three core implementations (signatures above) |
+| `CloneMaker` | `contracts/CloneMaker.sol`, for scripts and tests. `cloneAndCall(implementation, data)` clones and runs `data` (the `initialize` call) in one transaction (`CallFailed(reason)` on failure); `clone(implementation)` leaves initialization to the caller, for local use only. Both emit `Cloned(instance)`. `scripts/lib/clone.js` uses `cloneAndCall` for `deploy-autonet-vault.js` and `deploy-autonet-rep-claim.js` |
 
 ---
 
@@ -403,11 +409,11 @@ event SpendWindowReset(address indexed token, uint256 windowStart);
 | `MAX_DELEGATE_SHARE_BPS` | `2500` | RepToken |
 | `PARITY_ONE` | `1e18` | EconomyRepClaim, AutonetVault |
 
-Economy constructor defaults (`EconomySetup` sets all but `maxImmediateBps` from its `Params`, the arbitration fee through the constructor):
+Economy defaults, set in `initialize` (`EconomySetup` sets all but `maxImmediateBps` from its `Params`, the arbitration fee through `initialize`):
 
 | Parameter | Default |
 |-----------|---------|
-| `arbitrationFeeBps` | constructor arg |
+| `arbitrationFeeBps` | `initialize` argument |
 | `platformFeeBps` | 100 (1%) |
 | `authorFeeBps` | 100 (1%) |
 | `minCoolingOffPeriod` | 1 day (set by `EconomySetup` before hand-over) |

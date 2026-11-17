@@ -10,7 +10,7 @@ Contracts:
 | `contracts/NativeProject.sol` | Escrow for one project paid in the chain's native currency. |
 | `contracts/ERC20Project.sol` | Same lifecycle, paid in one ERC20 token (SafeERC20 transfers). |
 | `contracts/EconomyRepClaim.sol` | One per Economy. A RepToken minter that mints REP for a member's earnings and spendings, at the jurisdiction's parities. |
-| `contracts/modules/EconomySetup.sol` | The module setup: deploys, configures and hands over an Economy and its EconomyRepClaim. |
+| `contracts/modules/EconomySetup.sol` | The module setup: clones, configures and hands over an Economy and its EconomyRepClaim. |
 | `contracts/IEconomy.sol` | Callbacks projects make into the Economy (`updateEarnings`, `registerBacker`, `registerProjectRoles`). |
 | `contracts/IGovernedEconomy.sol` | Parameter getters projects read from the Economy. |
 
@@ -197,13 +197,13 @@ createERC20Project(name, contractor, arbiter, termsHash, repo, description, toke
 
 ### Admin and governance
 
-`onlyGovernance`: before `setDaoAddresses` the `admin` may call setters; after, only the Timelock. `admin` is the deployer (`EconomySetup`); `transferAdmin` only works before DAO addresses are set. `setDaoAddresses(timelock, registry, governor, repToken)` is admin-only and one-time. `EconomySetup(nativeImpl, erc20Impl, minCoolingOffPeriod)` holds the implementations and the cooling-off minimum. `prepareInstallation(core, data)` applies the minimum (`setMinCoolingOffPeriod`, admin-only and only before the DAO addresses are set), decodes `EconomySetup.Params { arbitrationFeeBps, platformFeeBps, authorFeeBps, coolingOffPeriod, backersQuorumBps, projectThreshold, appealPeriod }`, sets the implementations it holds and those parameters, then sets the DAO addresses in the same transaction, so from then on only DAO proposals can change anything.
+`onlyGovernance`: before `setDaoAddresses` the `admin` may call setters; after, only the Timelock. `admin` is the caller of `initialize` (`EconomySetup`, which clones the Economy and initializes it in the same transaction); `transferAdmin` only works before DAO addresses are set. `setDaoAddresses(timelock, registry, governor, repToken)` is admin-only and one-time. `EconomySetup(economyImpl, claimImpl, nativeImpl, erc20Impl, minCoolingOffPeriod)` holds the implementations (the Economy and EconomyRepClaim it clones, and the project implementations it hands the Economy) and the cooling-off minimum. `prepareInstallation(core, data)` applies the minimum (`setMinCoolingOffPeriod`, admin-only and only before the DAO addresses are set), decodes `EconomySetup.Params { arbitrationFeeBps, platformFeeBps, authorFeeBps, coolingOffPeriod, backersQuorumBps, projectThreshold, appealPeriod }`, sets the implementations it holds and those parameters, then sets the DAO addresses in the same transaction, so from then on only DAO proposals can change anything.
 
 | Setter | Bounds | Default |
 |--------|--------|---------|
 | `setPlatformFee(bps)` | 100 to 5000 | 100 |
 | `setAuthorFee(bps)` | at most 2500 | 100 |
-| `setArbitrationFee(bps)` | none | constructor argument |
+| `setArbitrationFee(bps)` | none | `initialize` argument |
 | `setMinCoolingOffPeriod(s)` | admin only, before `setDaoAddresses`; raises `coolingOffPeriod` if below | 1 day |
 | `setCoolingOffPeriod(s)` | at least `minCoolingOffPeriod` | 1 day |
 | `setBackersVoteQuorum(bps)` | 5000 to 9900 | 7000 |

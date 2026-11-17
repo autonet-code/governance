@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: MIT
 // Compatible with OpenZeppelin Contracts ^5.0.0
 pragma solidity ^0.8.20;
-import "@openzeppelin/contracts/governance/Governor.sol";
-import "@openzeppelin/contracts/governance/extensions/GovernorSettings.sol";
-import "@openzeppelin/contracts/governance/extensions/GovernorCountingSimple.sol";
-import "@openzeppelin/contracts/governance/extensions/GovernorVotes.sol";
-import "@openzeppelin/contracts/governance/extensions/GovernorVotesQuorumFraction.sol";
-import "@openzeppelin/contracts/governance/extensions/GovernorTimelockControl.sol";
-import "@openzeppelin/contracts/governance/extensions/GovernorSuperQuorum.sol";
+import {IGovernor} from "@openzeppelin/contracts/governance/IGovernor.sol";
+import {IVotes} from "@openzeppelin/contracts/governance/utils/IVotes.sol";
+import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
+import {GovernorUpgradeable} from "@openzeppelin/contracts-upgradeable/governance/GovernorUpgradeable.sol";
+import {TimelockControllerUpgradeable} from "@openzeppelin/contracts-upgradeable/governance/TimelockControllerUpgradeable.sol";
+import {GovernorSettingsUpgradeable} from "@openzeppelin/contracts-upgradeable/governance/extensions/GovernorSettingsUpgradeable.sol";
+import {GovernorCountingSimpleUpgradeable} from "@openzeppelin/contracts-upgradeable/governance/extensions/GovernorCountingSimpleUpgradeable.sol";
+import {GovernorVotesUpgradeable} from "@openzeppelin/contracts-upgradeable/governance/extensions/GovernorVotesUpgradeable.sol";
+import {GovernorVotesQuorumFractionUpgradeable} from "@openzeppelin/contracts-upgradeable/governance/extensions/GovernorVotesQuorumFractionUpgradeable.sol";
+import {GovernorTimelockControlUpgradeable} from "@openzeppelin/contracts-upgradeable/governance/extensions/GovernorTimelockControlUpgradeable.sol";
+import {GovernorSuperQuorumUpgradeable} from "@openzeppelin/contracts-upgradeable/governance/extensions/GovernorSuperQuorumUpgradeable.sol";
 import "./IOptionSource.sol";
 
 /// A proposal is decided as soon as its outcome can't change: it succeeds early once For holds more
@@ -32,10 +36,20 @@ import "./IOptionSource.sol";
 /// delegated or not, counts against. It fails as soon as the bar is out of reach. Option-source
 /// elections are never protected: a protected proposal is counted For/Against/Abstain even if its
 /// target is a source.
-contract HomebaseDAO is Governor, GovernorSettings, GovernorCountingSimple, GovernorVotes, GovernorVotesQuorumFraction, GovernorTimelockControl, GovernorSuperQuorum {
-constructor(
+///
+/// Deployed once as an implementation; every DAO gets a clone (EIP-1167) initialized by the
+/// JurisdictionFactory in the same transaction.
+contract HomebaseDAO is Initializable, GovernorUpgradeable, GovernorSettingsUpgradeable, GovernorCountingSimpleUpgradeable,
+    GovernorVotesUpgradeable, GovernorVotesQuorumFractionUpgradeable, GovernorTimelockControlUpgradeable, GovernorSuperQuorumUpgradeable
+{
+    /// The implementation can't be initialized: only its clones are
+    constructor() {
+        _disableInitializers();
+    }
+
+    function initialize(
         IVotes _token,
-        TimelockController _timelock,
+        TimelockControllerUpgradeable _timelock,
         string memory name,
         uint48 minsDelay,
         uint32 minsVoting,
@@ -43,13 +57,14 @@ constructor(
         uint8 qvrm,
         address _launcher,
         uint256 _supermajorityBps
-    )
-        Governor(name)
-        GovernorSettings(minsDelay * 1 minutes, minsVoting * 1 minutes, pThreshold) 
-        GovernorVotes(_token)
-        GovernorVotesQuorumFraction(qvrm)
-        GovernorTimelockControl(_timelock)
-    {
+    ) external initializer {
+        __Governor_init(name);
+        __GovernorSettings_init(minsDelay * 1 minutes, minsVoting * 1 minutes, pThreshold);
+        __GovernorCountingSimple_init();
+        __GovernorVotes_init(_token);
+        __GovernorVotesQuorumFraction_init(qvrm);
+        __GovernorTimelockControl_init(_timelock);
+        __GovernorSuperQuorum_init();
         launcher = _launcher;
         _setSupermajority(_supermajorityBps);
     }
@@ -139,7 +154,7 @@ constructor(
 
     /// The factory that launched this DAO: it may approve option sources (modules attached at launch)
     /// until the timelock takes this governor as proposer, and never after
-    address public immutable launcher;
+    address public launcher;
 
     mapping(address => bool) public optionSources;
     mapping(uint256 => address) private _sourceOf;
@@ -151,7 +166,7 @@ constructor(
     event OptionSourceSet(address indexed source, bool allowed);
 
     function setOptionSource(address source, bool allowed) external {
-        TimelockController t = TimelockController(payable(timelock()));
+        TimelockControllerUpgradeable t = TimelockControllerUpgradeable(payable(timelock()));
         if (msg.sender != launcher || t.hasRole(t.PROPOSER_ROLE(), address(this))) _checkGovernance();
         optionSources[source] = allowed;
         emit OptionSourceSet(source, allowed);
@@ -186,13 +201,13 @@ constructor(
         }
     }
 
-    function hasVoted(uint256 proposalId, address account) public view override(IGovernor, GovernorCountingSimple) returns (bool) {
+    function hasVoted(uint256 proposalId, address account) public view override(IGovernor, GovernorCountingSimpleUpgradeable) returns (bool) {
         return _optionVoted[proposalId][account] || super.hasVoted(proposalId, account);
     }
 
     function _countVote(uint256 proposalId, address account, uint8 support, uint256 totalWeight, bytes memory params)
         internal
-        override(Governor, GovernorCountingSimple)
+        override(GovernorUpgradeable, GovernorCountingSimpleUpgradeable)
         returns (uint256)
     {
         address source = _sourceOf[proposalId];
@@ -212,12 +227,12 @@ constructor(
         return totalWeight;
     }
 
-    function _quorumReached(uint256 proposalId) internal view override(Governor, GovernorCountingSimple) returns (bool) {
+    function _quorumReached(uint256 proposalId) internal view override(GovernorUpgradeable, GovernorCountingSimpleUpgradeable) returns (bool) {
         if (_sourceOf[proposalId] == address(0)) return super._quorumReached(proposalId);
         return quorum(proposalSnapshot(proposalId)) <= _optionTotal[proposalId];
     }
 
-    function _voteSucceeded(uint256 proposalId) internal view override(Governor, GovernorCountingSimple) returns (bool) {
+    function _voteSucceeded(uint256 proposalId) internal view override(GovernorUpgradeable, GovernorCountingSimpleUpgradeable) returns (bool) {
         if (_sourceOf[proposalId] != address(0)) return _optionTotal[proposalId] > 0;
         uint256 bps = _supermajorityOf[proposalId];
         if (bps == 0) return super._voteSucceeded(proposalId);
@@ -228,7 +243,7 @@ constructor(
     function votingDelay()
         public
         view
-        override(Governor, GovernorSettings)
+        override(GovernorUpgradeable, GovernorSettingsUpgradeable)
         returns (uint256)
     {
         return super.votingDelay();
@@ -237,7 +252,7 @@ constructor(
     function votingPeriod()
         public
         view
-        override(Governor, GovernorSettings)
+        override(GovernorUpgradeable, GovernorSettingsUpgradeable)
         returns (uint256)
     {
         return super.votingPeriod();
@@ -246,7 +261,7 @@ constructor(
     function quorum(uint256 blockNumber)
         public
         view
-        override(Governor, GovernorVotesQuorumFraction)
+        override(GovernorUpgradeable, GovernorVotesQuorumFractionUpgradeable)
         returns (uint256)
     {
         return super.quorum(blockNumber);
@@ -262,7 +277,7 @@ constructor(
     function proposalVotes(uint256 proposalId)
         public
         view
-        override(GovernorCountingSimple, GovernorSuperQuorum)
+        override(GovernorCountingSimpleUpgradeable, GovernorSuperQuorumUpgradeable)
         returns (uint256 againstVotes, uint256 forVotes, uint256 abstainVotes)
     {
         if (_sourceOf[proposalId] != address(0)) return (0, _optionTally[proposalId][_leader[proposalId]], 0);
@@ -272,7 +287,7 @@ constructor(
     function state(uint256 proposalId)
         public
         view
-        override(Governor, GovernorTimelockControl, GovernorSuperQuorum)
+        override(GovernorUpgradeable, GovernorTimelockControlUpgradeable, GovernorSuperQuorumUpgradeable)
         returns (ProposalState)
     {
         ProposalState s = super.state(proposalId);
@@ -296,7 +311,7 @@ constructor(
     function proposalNeedsQueuing(uint256 proposalId)
         public
         view
-        override(Governor, GovernorTimelockControl)
+        override(GovernorUpgradeable, GovernorTimelockControlUpgradeable)
         returns (bool)
     {
         return super.proposalNeedsQueuing(proposalId);
@@ -305,13 +320,13 @@ constructor(
     function proposalThreshold()
         public
         view
-        override(Governor, GovernorSettings)
+        override(GovernorUpgradeable, GovernorSettingsUpgradeable)
         returns (uint256)
     {
         return super.proposalThreshold();
     }
 
-    /// At creation (GovernorSettings' constructor) and by proposal (setProposalThreshold)
+    /// At creation (GovernorSettings' initializer) and by proposal (setProposalThreshold)
     function _setProposalThreshold(uint256 newProposalThreshold) internal override {
         if (newProposalThreshold == 0) revert InvalidProposalThreshold(newProposalThreshold);
         super._setProposalThreshold(newProposalThreshold);
@@ -319,7 +334,7 @@ constructor(
 
     function _queueOperations(uint256 proposalId, address[] memory targets, uint256[] memory values, bytes[] memory calldatas, bytes32 descriptionHash)
         internal
-        override(Governor, GovernorTimelockControl)
+        override(GovernorUpgradeable, GovernorTimelockControlUpgradeable)
         returns (uint48)
     {
         return super._queueOperations(proposalId, targets, values, calldatas, descriptionHash);
@@ -327,14 +342,14 @@ constructor(
 
     function _executeOperations(uint256 proposalId, address[] memory targets, uint256[] memory values, bytes[] memory calldatas, bytes32 descriptionHash)
         internal
-        override(Governor, GovernorTimelockControl)
+        override(GovernorUpgradeable, GovernorTimelockControlUpgradeable)
     {
         super._executeOperations(proposalId, targets, values, calldatas, descriptionHash);
     }
 
     function _cancel(address[] memory targets, uint256[] memory values, bytes[] memory calldatas, bytes32 descriptionHash)
         internal
-        override(Governor, GovernorTimelockControl)
+        override(GovernorUpgradeable, GovernorTimelockControlUpgradeable)
         returns (uint256)
     {
         return super._cancel(targets, values, calldatas, descriptionHash);
@@ -343,7 +358,7 @@ constructor(
     function _executor()
         internal
         view
-        override(Governor, GovernorTimelockControl)
+        override(GovernorUpgradeable, GovernorTimelockControlUpgradeable)
         returns (address)
     {
         return super._executor();

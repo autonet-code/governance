@@ -2,6 +2,7 @@ const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
 const { passCoolingOff } = require("./helpers/coolingOff");
+const { deployClone } = require("./helpers/clones");
 
 // Regression tests for the factory hijack and zero-cost REP farming fixed in Oct 2026, carried over
 // to JurisdictionFactory and the economy module.
@@ -64,12 +65,12 @@ describe("Security", function () {
         });
 
         it("bounds the author and arbitration fees", async function () {
-            const econ = await (await ethers.getContractFactory("Economy")).deploy(500);
+            const econ = await deployClone("Economy", 500);
             await expect(econ.setAuthorFee(2501)).to.be.revertedWith("Author fee too high");
             await expect(econ.setArbitrationFee(2501)).to.be.revertedWith("Arbitration fee too high");
             await econ.setAuthorFee(2500);
             await econ.setArbitrationFee(2500);
-            await expect((await ethers.getContractFactory("Economy")).deploy(2501)).to.be.revertedWith("Arbitration fee too high");
+            await expect(deployClone("Economy", 2501)).to.be.revertedWith("Arbitration fee too high");
         });
     });
 
@@ -82,16 +83,16 @@ describe("Security", function () {
         beforeEach(async function () {
             [deployer, timelock, alice, aliceAlt] = await ethers.getSigners();
 
-            registry = await (await ethers.getContractFactory("Registry")).deploy(timelock.address, deployer.address);
+            registry = await deployClone("Registry", timelock.address, deployer.address);
             const nativeImpl = await (await ethers.getContractFactory("NativeProject")).deploy();
             const erc20Impl = await (await ethers.getContractFactory("ERC20Project")).deploy();
-            economy = await (await ethers.getContractFactory("Economy")).deploy(500);
+            economy = await deployClone("Economy", 500);
             await economy.setImplementations(await nativeImpl.getAddress(), await erc20Impl.getAddress());
 
-            repToken = await (await ethers.getContractFactory("RepToken")).deploy(
+            repToken = await deployClone("RepToken", 
                 "Jurisdiction", "JUR", await registry.getAddress(), timelock.address, [], []);
             await repToken.setAdmin(timelock.address);
-            claim = await (await ethers.getContractFactory("EconomyRepClaim")).deploy(
+            claim = await deployClone("EconomyRepClaim", 
                 await economy.getAddress(), await repToken.getAddress(), await registry.getAddress());
             await repToken.connect(timelock).setMinter(await claim.getAddress(), true);
             await economy.setMinCoolingOffPeriod(0); // instant signing in this fixture

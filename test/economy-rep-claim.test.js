@@ -1,6 +1,7 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const { impersonateAccount, stopImpersonatingAccount } = require("@nomicfoundation/hardhat-network-helpers");
+const { deployClone } = require("./helpers/clones");
 
 describe("EconomyRepClaim", function () {
     let economy, repToken, claim, testToken, registry, timelock;
@@ -23,19 +24,14 @@ describe("EconomyRepClaim", function () {
 
     beforeEach(async function () {
         [deployer, timelock, author, contractor, user1] = await ethers.getSigners();
-
-        const RegistryFactory = await ethers.getContractFactory("Registry");
-        registry = await RegistryFactory.deploy(timelock.address, deployer.address);
+        registry = await deployClone("Registry", timelock.address, deployer.address);
 
         const ERC20ProjectImpl = await ethers.getContractFactory("ERC20Project");
         const erc20ProjectImpl = await ERC20ProjectImpl.deploy();
-        const EconomyFactory = await ethers.getContractFactory("Economy");
-        economy = await EconomyFactory.deploy(ARBITRATION_FEE_BPS);
+        economy = await deployClone("Economy", ARBITRATION_FEE_BPS);
         
         await economy.connect(deployer).setImplementations(ethers.ZeroAddress, await erc20ProjectImpl.getAddress());
-        
-        const RepTokenFactory = await ethers.getContractFactory("RepToken");
-        repToken = await RepTokenFactory.deploy("Jurisdiction Token", "JUR", await registry.getAddress(), timelock.address, [], []);
+        repToken = await deployClone("RepToken", "Jurisdiction Token", "JUR", await registry.getAddress(), timelock.address, [], []);
         const TestTokenFactory = await ethers.getContractFactory("TestToken");
         testToken = await TestTokenFactory.deploy();
 
@@ -43,7 +39,7 @@ describe("EconomyRepClaim", function () {
         await testToken.connect(deployer).transfer(contractor.address, ethers.parseEther("10000"));
         
         await repToken.connect(deployer).setAdmin(timelock.address);
-        claim = await (await ethers.getContractFactory("EconomyRepClaim")).deploy(
+        claim = await deployClone("EconomyRepClaim", 
             await economy.getAddress(), await repToken.getAddress(), await registry.getAddress());
         await repToken.connect(timelock).setMinter(await claim.getAddress(), true);
         await economy.connect(deployer).setDaoAddresses(timelock.address, await registry.getAddress(), deployer.address, await repToken.getAddress());

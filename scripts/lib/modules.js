@@ -10,8 +10,8 @@ const ROOT = path.join(__dirname, "..", "..");
 
 // ── Code blobs (AutonetSetup reads creation code from them) ──────────────────────
 
-// Autonet contracts come from test/fixtures/autonet (synced by scripts/sync-autonet-artifacts.js);
-// ToolBond from this repo's artifacts.
+// Autonet contracts come from test/fixtures/autonet (synced by scripts/sync-autonet-artifacts.js).
+// This repo's ToolBond, AutonetVault and AutonetRepClaim are implementations the setup clones.
 const AUTONET_BLOBS = ["Substrate", "ServiceRegistry", "PaymentChannel", "AnchorElection"];
 
 // Creation code that returns everything after its own 10 bytes as the runtime code, behind a 0x00
@@ -35,10 +35,14 @@ async function deployAutonetSetup(ethers, signer, log = () => {}) {
         blobs.push(await deployBlob(signer, a.bytecode));
         log(`  ${name} code blob: ${blobs[blobs.length - 1]}`);
     }
-    const toolBond = await ethers.getContractFactory("ToolBond");
-    blobs.push(await deployBlob(signer, toolBond.bytecode));
-    log(`  ToolBond code blob: ${blobs[blobs.length - 1]}`);
-    const setup = await (await ethers.getContractFactory("AutonetSetup", signer)).deploy(...blobs);
+    const impls = [];
+    for (const name of ["ToolBond", "AutonetVault", "AutonetRepClaim"]) {
+        const c = await (await ethers.getContractFactory(name, signer)).deploy();
+        await c.waitForDeployment();
+        impls.push(await c.getAddress());
+        log(`  ${name} implementation: ${impls[impls.length - 1]}`);
+    }
+    const setup = await (await ethers.getContractFactory("AutonetSetup", signer)).deploy(...blobs, ...impls);
     await setup.waitForDeployment();
     return setup;
 }
@@ -90,22 +94,26 @@ async function deployJurisdictionSuite(ethers, signer, { log = () => {}, curator
         return c;
     };
     const s = {};
-    s.infrastructureFactory = await deploy("InfrastructureFactory");
-    s.daoFactory = await deploy("DAOFactory");
-    s.repTokenFactory = await deploy("RepTokenFactory");
+    // The core's implementations: every DAO's timelock, Registry, token and governor are clones of these
+    s.timelockImplementation = await deploy("JurisdictionTimelock");
+    s.registryImplementation = await deploy("Registry");
+    s.tokenImplementation = await deploy("RepToken");
+    s.governorImplementation = await deploy("HomebaseDAO");
     s.nativeProject = await deploy("NativeProject");
     s.erc20Project = await deploy("ERC20Project");
     // The signer publishes the first versions, then hands the catalog and repos to the curator
     s.catalog = await deploy("ModuleCatalog", signer.address);
     s.processor = await deploy("ModuleProcessor", await s.catalog.getAddress());
     s.jurisdictionFactory = await deploy("JurisdictionFactory",
-        await s.infrastructureFactory.getAddress(), await s.daoFactory.getAddress(),
-        await s.repTokenFactory.getAddress(),
+        await s.timelockImplementation.getAddress(), await s.registryImplementation.getAddress(),
+        await s.tokenImplementation.getAddress(), await s.governorImplementation.getAddress(),
         await s.processor.getAddress());
 
     s.setups = {
-        economy: await deploy("EconomySetup", await s.nativeProject.getAddress(), await s.erc20Project.getAddress(), minCoolingOff),
-        content_court: await deploy("ContentCourtSetup"),
+        economy: await deploy("EconomySetup", await (await deploy("Economy")).getAddress(),
+            await (await deploy("EconomyRepClaim")).getAddress(),
+            await s.nativeProject.getAddress(), await s.erc20Project.getAddress(), minCoolingOff),
+        content_court: await deploy("ContentCourtSetup", await (await deploy("ContentCourt")).getAddress()),
         autonet: await deployAutonetSetup(ethers, signer, log),
     };
     log(`  AutonetSetup: ${await s.setups.autonet.getAddress()}`);

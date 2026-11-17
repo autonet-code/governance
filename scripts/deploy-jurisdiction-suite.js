@@ -1,6 +1,6 @@
 // Deploy the jurisdiction suite to Etherlink Shadownet (ets, chainId 127823), Base Sepolia (baseSepolia,
 // 84532), Ethereum Sepolia (sepolia, 11155111) or a local node (31337):
-// JurisdictionFactory and its sub-factories, the project implementations, the module catalog and
+// JurisdictionFactory and the core implementations it clones, the project implementations, the module catalog and
 // processor, and the module setups (economy, content_court, autonet) with version 1.1 of each
 // published in the catalog (docs/modules.md). Everything is fresh; sequential nonces from one key.
 //
@@ -53,9 +53,10 @@ async function main() {
       erc20Project: await addr(s.erc20Project),
     },
     factories: {
-      infrastructureFactory: await addr(s.infrastructureFactory),
-      daoFactory: await addr(s.daoFactory),
-      repTokenFactory: await addr(s.repTokenFactory),
+      timelockImplementation: await addr(s.timelockImplementation),
+      registryImplementation: await addr(s.registryImplementation),
+      tokenImplementation: await addr(s.tokenImplementation),
+      governorImplementation: await addr(s.governorImplementation),
     },
     modules: {},
   };
