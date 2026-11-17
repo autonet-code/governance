@@ -30,7 +30,7 @@ import "./IOptionSource.sol";
 /// actions (see _isProtected) edits the Autonet charter or epoch rules or the economy's REP rate in a
 /// registry, upgrades a proxy (upgradeToAndCall or upgradeTo on any target), sets the Substrate's
 /// anchorer (setAnchorer on any target), calls an approved option source for anything but its election
-/// call, calls the timelock, calls this governor (every governance-only setting: voting delay and period, proposal
+/// call, loosens the Registry's spend guard (raises or removes a cap, shortens the window), calls the timelock, calls this governor (every governance-only setting: voting delay and period, proposal
 /// threshold, quorum, supermajority, option sources, relay, updateTimelock), or calls the governance
 /// token for anything but reward epochs (minting, burning, minter and slasher rights, slashing,
 /// default delegation, its admin). So attaching or detaching a module that grants token rights is
@@ -96,6 +96,11 @@ contract HomebaseDAO is Initializable, GovernorUpgradeable, GovernorSettingsUpgr
     bytes4 private constant UPGRADE_TO = bytes4(keccak256("upgradeTo(address)"));
     // The Substrate's epoch anchorer, matched on any target too
     bytes4 private constant SET_ANCHORER = bytes4(keccak256("setAnchorer(address)"));
+    // The Registry's spend guard: loosening it is protected, tightening it is not (_loosensSpendGuard)
+    bytes4 private constant SET_SPEND_CAP = bytes4(keccak256("setSpendCap(address,uint256)"));
+    bytes4 private constant SET_WINDOW_DURATION = bytes4(keccak256("setWindowDuration(uint256)"));
+    bytes4 private constant MAX_PER_WINDOW = bytes4(keccak256("maxPerWindow(address)"));
+    bytes4 private constant WINDOW_DURATION = bytes4(keccak256("windowDuration()"));
 
     event ProposalSupermajority(uint256 indexed proposalId, uint256 bps);
     event SupermajoritySet(uint256 oldBps, uint256 newBps);
@@ -137,6 +142,8 @@ contract HomebaseDAO is Initializable, GovernorUpgradeable, GovernorSettingsUpgr
             if (s == UPGRADE_TO_AND_CALL || s == UPGRADE_TO || s == SET_ANCHORER) return true;
             // An approved option source's settings decide how its elections run, like the governor's own
             if (optionSources[t] && !_isElectionCall(t, d)) return true;
+            // The treasury's spend guard holds against the vote it resists only if loosening it takes more
+            if ((s == SET_SPEND_CAP || s == SET_WINDOW_DURATION) && _loosensSpendGuard(t, s, d)) return true;
             // Voting power: minting, burning, minter and slasher rights, slashing, default delegation, admin
             if (t == tk) {
                 if (s != START_PASSIVE_EPOCH && s != START_DELEGATE_EPOCH && s != SET_DELEGATE_BAR) return true;
@@ -145,6 +152,35 @@ contract HomebaseDAO is Initializable, GovernorUpgradeable, GovernorSettingsUpgr
             }
         }
         return false;
+    }
+
+    /// Raising an armed cap, removing a cap (setting 0, even where none is armed yet, so a removal can't
+    /// be queued ahead of the arming) or shortening the window, judged against the target when proposed.
+    /// Arming an unmetered token or lowering a cap stays ordinary, so tightening is quick. A target that
+    /// can't answer counts as loosening.
+    function _loosensSpendGuard(address t, bytes4 s, bytes memory d) private view returns (bool) {
+        bool cap = s == SET_SPEND_CAP;
+        if (d.length < (cap ? 68 : 36)) return true;
+        bytes4 view_ = cap ? MAX_PER_WINDOW : WINDOW_DURATION;
+        uint256 a0;
+        uint256 a1;
+        bool ok;
+        uint256 current;
+        assembly ("memory-safe") {
+            a0 := mload(add(d, 36))
+            a1 := mload(add(d, 68))
+            // maxPerWindow(token) or windowDuration(), in scratch space
+            mstore(0, view_)
+            mstore(4, a0)
+            // Its own statement: Yul evaluates arguments right to left, so returndatasize() inside the
+            // same expression would read the previous call's
+            ok := staticcall(gas(), t, 0, add(4, mul(cap, 32)), 0, 32)
+            if iszero(eq(returndatasize(), 32)) { ok := 0 }
+            current := mload(0)
+        }
+        if (!ok) return true;
+        if (cap) return a1 == 0 || (current != 0 && a1 > current);
+        return a0 < current;
     }
 
     function _editsProtectedKey(bytes4 s, bytes memory d) private pure returns (bool) {
