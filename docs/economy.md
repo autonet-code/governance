@@ -56,11 +56,11 @@ If the contractor and arbiter are both passed to `createProject`, the project st
 | `voteToReleasePayment()` / `voteToDispute()` | Backer with locked funds | Ongoing | Weight = backer's locked amount; switching sides moves the weight. Closes or disputes when quorum is reached |
 | `disputeAsContractor()` | Contractor | Ongoing | Moves to Dispute |
 | `reimburse()` | Contractor | Ongoing | Closes with 0% to contractor (backers get locked funds back) |
-| `arbitrate(percent, rulingHash)` | Arbiter | Dispute | Records ruling, opens the appeal window (`appealPeriod`), moves to Appealable |
+| `arbitrate(percent, rulingHash)` | Arbiter | Dispute, until `arbitrationDeadline` | Records ruling, opens the appeal window (`appealPeriod`), moves to Appealable. After the deadline the arbiter can't rule, even while a DAO proposal holds the timeout close |
 | `registerDaoProposal(targets, values, calldatas, descriptionHash)` | Anyone (the indexer does it on `ProposalCreated`) | Pending until cooling-off ends, Dispute until `arbitrationDeadline`, Appealable until `appealEnds` | Registers a live proposal that calls `daoVeto` or `daoOverrule` on this project, so it holds (see [DAO proposal holds](#dao-proposal-holds)) |
 | `daoOverrule(percent, rulingHash)` | Timelock (an executed proposal) | Appealable inside the window (or after it, once an overrule was registered in time), or Dispute once `appealPeriod` has passed with no ruling | Finalizes with the DAO's percentage |
 | `finalizeArbitration()` | Anyone | Appealable, after window, not held | Finalizes with the arbiter's ruling (0% if the arbiter never ruled) |
-| `arbitrationPeriodExpired()` | Anyone | Dispute, after `arbitrationDeadline`, not held | Closes with full refund of locked funds, no arbitration fee |
+| `arbitrationPeriodExpired()` | Anyone | Dispute, strictly after `arbitrationDeadline`, not held | Closes with full refund of locked funds, no arbitration fee |
 | `daoVeto()` | Timelock | Any but Closed | Closes with 0% to contractor; the platform fee on the refund goes to the treasury |
 | `withdrawAsContractor()` | Contractor | Closed | Pays `availableToContractor` through the fee path |
 | `withdrawAsContributor()` | Backer | Closed | Pays the backer's exit amount once (`contributorSettled`) |
@@ -176,7 +176,7 @@ The Economy keeps the ledger; `EconomyRepClaim` mints REP from it as a RepToken 
 - Earnings: each project calls `economy.updateEarnings(payee, net, token)` for the contractor's net, the author fee, and the arbiter's net. Token is `NATIVE_CURRENCY` (`0xEeee...EEeE`) for native projects.
 - Spending: projects call `registerBacker(backer)` on a backer's first contribution, which adds the project to `projectsAsBacker[backer]` once. `projectToken[project]` records its payment token. Each project exposes `spentBy(backer) = total - exit` once Closed (0 before). `Economy.getUser()` sums `spentBy` over all backed projects per token, so spending accrues at close without the backer withdrawing, and withdrawing (`contributorSettled`) does not double count. A backer who withdraws before signing spends 0.
 - The legacy `updateSpendings` callback and `spendings` mapping remain and are included in `getUser()`, but current projects do not call them.
-- Claiming: `EconomyRepClaim.claim()` reads `getUser(msg.sender)` and mints `amount * parity / 1e18` for each token's unclaimed delta, where parity is the Registry value `jurisdiction.economy.parity.<lowercase token address>` (constitutional to change; the vault reads its own `jurisdiction.parity.<token>`). No parity set means no REP for that token. Watermarks are `claimedEarnings[user][token]` and `claimedSpendings[user][token]` on the claim contract, so each earning and spending counts once per Economy; `claimable(user)` previews. Emits `ReputationClaimedFromEconomy(user, amount)`. See [registry-settings.md](registry-settings.md).
+- Claiming: `EconomyRepClaim.claim()` reads `ledgerOf(msg.sender)` (the token amounts only, so no number of projects naming someone can make their claim unaffordable) and mints `amount * parity / 1e18` for each token's unclaimed delta, where parity is the Registry value `jurisdiction.economy.parity.<lowercase token address>` (constitutional to change; the vault reads its own `jurisdiction.parity.<token>`). No parity set means no REP for that token. Watermarks are `claimedEarnings[user][token]` and `claimedSpendings[user][token]` on the claim contract, so each earning and spending counts once per Economy; `claimable(user)` previews. Emits `ReputationClaimedFromEconomy(user, amount)`. See [registry-settings.md](registry-settings.md).
 
 What a backer spends includes immediate funds paid out and their share of the arbitration fee; refunds are excluded.
 
@@ -203,16 +203,24 @@ createERC20Project(name, contractor, arbiter, termsHash, repo, description, toke
 |--------|--------|---------|
 | `setPlatformFee(bps)` | 100 to 5000 | 100 |
 | `setAuthorFee(bps)` | at most 2500 | 100 |
-| `setArbitrationFee(bps)` | none | `initialize` argument |
+| `setArbitrationFee(bps)` | at most 2500 | `initialize` argument |
 | `setMinCoolingOffPeriod(s)` | admin only, before `setDaoAddresses`; raises `coolingOffPeriod` if below | 1 day |
-| `setCoolingOffPeriod(s)` | at least `minCoolingOffPeriod` | 1 day |
+| `setCoolingOffPeriod(s)` | at least `minCoolingOffPeriod`, at most `MAX_PERIOD` (365 days) | 1 day |
 | `setBackersVoteQuorum(bps)` | 5000 to 9900 | 7000 |
 | `setProjectThreshold(n)` | none | 0 |
-| `setAppealPeriod(s)` | none | 604800 (7 days) |
+| `setAppealPeriod(s)` | at most `MAX_PERIOD` (365 days) | 604800 (7 days) |
 | `setMaxImmediateBps(bps)` | 0 to 5000 | 2000 |
 | `setImplementations(native, erc20)` | admin, before the handover only | unset |
 
-Projects read parameters live, except cooling-off end and arbitration fee, which are fixed when set. Details and proposal examples: [registry-settings.md](registry-settings.md).
+Projects read parameters live, except cooling-off end and arbitration fee, which are fixed when set. `setArbitrationTimeout(s)` is also at most `MAX_PERIOD`, so no timestamp plus a period can overflow.
+
+**Payments that fail.** A project never lets a third party block a payout by refusing payment. The author's fee and the arbiter's fee (and the contractor's or a payee's share, when it isn't the caller) are sent with a gas limit (native) or as a try-transfer (ERC20); if the send fails (a contract that rejects payment, a blocklisted address), the amount is credited to `owed[payee]` and the payee takes it later with `claimOwed()`. Payments to the treasury are not credited this way.
+
+**Tokens.** An ERC20 project accepts only tokens that deliver exactly the amount transferred: a token that charges a fee on transfer is refused at funding and signing ("Tokens that charge a fee on transfer are not supported"), since escrow must hold exactly what it owes. Zero-value transfers are skipped, for tokens that refuse them.
+
+**Vetoes.** `daoVeto()` on a project that has already closed does nothing, so a proposal that vetoes several projects still lands on the ones that are open.
+
+**Implementations.** The `NativeProject` and `ERC20Project` implementations lock themselves in their constructors; only their clones, initialized by the Economy, are projects. Details and proposal examples: [registry-settings.md](registry-settings.md).
 
 ### Views
 

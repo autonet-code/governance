@@ -263,7 +263,7 @@ describe("Comprehensive Appeals Tests", function () {
             expect(balanceAfter - balanceBefore).to.equal(locked - fee);
         });
 
-        it("should NOT allow veto of already closed project", async function() {
+        it("a veto of an already closed project changes nothing (so a batch of vetoes still lands on the rest)", async function() {
             const project = await createERC20Project();
             const amount = ethers.parseEther("1000");
 
@@ -282,9 +282,10 @@ describe("Comprehensive Appeals Tests", function () {
             // Close via reimburse
             await project.connect(contractor).reimburse();
 
-            await expect(
-                project.connect(timelock).daoVeto()
-            ).to.be.revertedWith("Cannot veto a closed project.");
+            const before = await testToken.balanceOf(await project.getAddress());
+            await expect(project.connect(timelock).daoVeto()).to.not.emit(project, "VetoedByDao");
+            expect(await project.vetoFeeBps()).to.equal(0n);
+            expect(await testToken.balanceOf(await project.getAddress())).to.equal(before);
         });
 
         it("should NOT allow non-timelock to veto", async function() {

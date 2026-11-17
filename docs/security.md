@@ -50,7 +50,7 @@ An internal audit and a test plan exist; both are kept private.
 
 ## Known caveats
 
-- Fee-on-transfer payment tokens would short the treasury in the vault; they are excluded socially when governance sets parity.
+- Fee-on-transfer payment tokens would short the treasury in the vault; they are excluded socially when governance sets parity. Projects refuse them outright (funding and signing check the amount received).
 - Standard DAOs created by factory builds that passed `address(this)` as the RepToken timelock (including standard DAOs created on Shadownet before the 2026-10-12 redeploy) cannot call `startPassiveEpoch`, `startDelegateEpoch` or `setDelegateBar`. `JurisdictionFactory` passes the real timelock for every DAO; economy DAOs were never affected. See [technical-reference.md](technical-reference.md#reptoken).
 - DAOs created by the old standard factories (the live Shadownet suite) have the factory as their Registry `wrapper` and so it keeps registry edit rights; the factory exposes no function that uses them after deployment. `JurisdictionFactory` sets no wrapper.
 - Timelock delay can be configured to zero (test networks do this), which removes the review window between a passed proposal and its execution.

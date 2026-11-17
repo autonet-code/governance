@@ -80,6 +80,9 @@ contract NativeProject is Initializable {
     }
 
 
+    // What a payee couldn't be sent (a contract refusing payment, a blocklisted address): theirs to claim
+    mapping(address => uint) public owed;
+
     event SetParties(address _contractor, address _arbiter, string _termsHash);
     event SendFunds(address who, uint256 howMuch, uint256 immediateBps);
     event ImmediateFundsReleased(address contractor, uint256 amount);
@@ -96,6 +99,13 @@ contract NativeProject is Initializable {
     event DaoProposalRegistered(uint256 indexed proposalId, bool overrule, uint256 heldUntil);
     event BackerVoteCast(address indexed voter, uint256 votingPower, bool forDispute);
     event ArbitrationStakeReclaimed(address contractor, uint256 amount);
+    event PaymentOwed(address indexed payee, uint256 amount);
+    event OwedClaimed(address indexed payee, uint256 amount);
+
+    /// Deployed once as an implementation the Economy clones; the implementation itself is locked
+    constructor() {
+        _disableInitializers();
+    }
 
     function initialize(
         address payable _economy,
@@ -174,7 +184,7 @@ contract NativeProject is Initializable {
     function arbitrationPeriodExpired() public {
         require(stage == Stage.Dispute, "Project must be in dispute stage");
         require(
-            block.timestamp >= arbitrationDeadline,
+            block.timestamp > arbitrationDeadline,
             "Arbitration period has not expired yet"
         );
         require(!heldByDao(), "A DAO proposal about this project is pending");
@@ -208,6 +218,7 @@ contract NativeProject is Initializable {
             stage == Stage.Open || stage == Stage.Pending,
             "Funding is only allowed when the project is in 'open' or 'pending' stage."
         );
+        require(msg.value > 0, "Amount must be greater than zero.");
         require(immediateBps <= IGovernedEconomy(address(economy)).maxImmediateBps(), "Immediate percentage exceeds maximum allowed");
 
         uint immediateAmount = (msg.value * immediateBps) / 10000;
@@ -285,16 +296,37 @@ contract NativeProject is Initializable {
         }
         if (authorFee > 0) {
             economy.updateEarnings(author, authorFee, nativeCurrency);
-            (bool sentAuthor, ) = payable(author).call{value: authorFee}("");
-            require(sentAuthor, "Failed to send Ether to author");
+            _pay(author, authorFee);
             emit AuthorPaid(author, authorFee);
         }
         if (net > 0) {
             economy.updateEarnings(payee, net, nativeCurrency);
-            (bool sent, ) = payable(payee).call{value: net}("");
-            require(sent, "Failed to send Ether");
+            _pay(payee, net);
         }
         return net;
+    }
+
+    // Gas a payee's receive gets: enough for a smart wallet, too little to grief the caller
+    uint private constant PAY_GAS = 50_000;
+
+    /// Pays `to`, or credits it to `owed` if `to` refuses (or runs out of gas): a party that rejects
+    /// payment can't freeze a payout, a ruling or the DAO's overrule for everyone else
+    function _pay(address to, uint amount) private {
+        (bool sent, ) = payable(to).call{value: amount, gas: PAY_GAS}("");
+        if (!sent) {
+            owed[to] += amount;
+            emit PaymentOwed(to, amount);
+        }
+    }
+
+    /// What this project couldn't pay the sender when it was due
+    function claimOwed() external {
+        uint amount = owed[msg.sender];
+        require(amount > 0, "Nothing owed");
+        owed[msg.sender] = 0;
+        (bool sent, ) = payable(msg.sender).call{value: amount}("");
+        require(sent, "Failed to send Ether");
+        emit OwedClaimed(msg.sender, amount);
     }
 
     function _payContractor(uint amount) private returns (uint) {
@@ -382,6 +414,8 @@ contract NativeProject is Initializable {
     function arbitrate(uint256 percent, string memory rulingHash) public {
         require(msg.sender == arbiter, "Only the Arbiter can call this function");
         require(stage == Stage.Dispute, "Arbitration can only occur if the project is in dispute.");
+        // Within the timeout only: a hold on the timeout close is for the DAO, not a late ruling
+        require(block.timestamp <= arbitrationDeadline, "The arbitration period has ended");
         require(percent <= 100, "Resolution needs to be a number between 0 and 100");
 
         originalDisputeResolution = percent;
@@ -560,7 +594,7 @@ contract NativeProject is Initializable {
     
     function daoVeto() public {
         require(msg.sender == daoTimelock, "Only the DAO Timelock can veto a project.");
-        require(stage != Stage.Closed, "Cannot veto a closed project.");
+        if (stage == Stage.Closed) return;
         stage = Stage.Closed;
         disputeResolution = 0; // Backers get everything back, less the platform fee
         // The platform fee on the refund goes to the treasury, so a vetoed project still costs something

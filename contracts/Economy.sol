@@ -211,6 +211,17 @@ contract Economy is IEconomy, Initializable {
         });
     }
 
+    /// A user's earnings and spendings per token, without the role lists getUser returns: what the REP
+    /// claim reads, so nobody can make a member's claim unaffordable by naming them on many projects
+    function ledgerOf(address user) external view returns (address[] memory earnedTokens, uint[] memory earnedAmounts,
+        address[] memory spentTokens, uint[] memory spentAmounts)
+    {
+        earnedTokens = _earnedTokens[user];
+        earnedAmounts = new uint[](earnedTokens.length);
+        for (uint i = 0; i < earnedTokens.length; i++) earnedAmounts[i] = earnings[user][earnedTokens[i]];
+        (spentTokens, spentAmounts) = _spendingsOf(user);
+    }
+
     function getUser(address userAddress) public view returns (UserProfile memory) {
         address[] memory earnedTokenList = _earnedTokens[userAddress];
         uint[] memory earnedAmounts = new uint[](earnedTokenList.length);
@@ -369,8 +380,12 @@ contract Economy is IEconomy, Initializable {
         emit ArbitrationFeeSet(newFeeBps);
     }
 
+    /// Upper bound on the period settings, so block.timestamp + a period can't overflow
+    uint public constant MAX_PERIOD = 365 days;
+
     function setCoolingOffPeriod(uint newPeriod) external onlyGovernance {
         require(newPeriod >= minCoolingOffPeriod, "Cooling-off below the minimum");
+        require(newPeriod <= MAX_PERIOD, "Period too long");
         coolingOffPeriod = newPeriod;
         emit CoolingOffPeriodSet(newPeriod);
     }
@@ -387,12 +402,14 @@ contract Economy is IEconomy, Initializable {
     }
 
     function setAppealPeriod(uint newPeriod) external onlyGovernance {
+        require(newPeriod <= MAX_PERIOD, "Period too long");
         appealPeriod = newPeriod;
         emit AppealPeriodSet(newPeriod);
     }
 
     // Applies to disputes that start afterwards
     function setArbitrationTimeout(uint newTimeout) external onlyGovernance {
+        require(newTimeout <= MAX_PERIOD, "Period too long");
         arbitrationTimeout = newTimeout;
         emit ArbitrationTimeoutSet(newTimeout);
     }

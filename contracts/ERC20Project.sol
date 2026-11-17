@@ -85,6 +85,9 @@ contract ERC20Project is Initializable {
         bool fundsReleased;
     }
     
+    // What a payee couldn't be sent (a contract refusing payment, a blocklisted address): theirs to claim
+    mapping(address => uint) public owed;
+
     event SetParties(address _contractor, address _arbiter, string _termsHash);
     event SendFunds(address who, uint256 howMuch, uint256 immediateBps);
     event ImmediateFundsReleased(address contractor, uint256 amount);
@@ -100,8 +103,15 @@ contract ERC20Project is Initializable {
     event VetoedByDao(address indexed timelock);
     event DaoProposalRegistered(uint256 indexed proposalId, bool overrule, uint256 heldUntil);
     event ArbitrationStakeReclaimed(address contractor, uint256 amount);
+    event PaymentOwed(address indexed payee, uint256 amount);
+    event OwedClaimed(address indexed payee, uint256 amount);
     event OrphanedTokensSwept(address indexed token, uint256 amount);
     event BackerVoteCast(address indexed voter, uint256 votingPower, bool forDispute);
+
+    /// Deployed once as an implementation the Economy clones; the implementation itself is locked
+    constructor() {
+        _disableInitializers();
+    }
 
     function initialize(
         address payable _economy,
@@ -163,7 +173,7 @@ contract ERC20Project is Initializable {
     function arbitrationPeriodExpired() public {
         require(stage == Stage.Dispute, "Project must be in dispute stage");
         require(
-            block.timestamp >= arbitrationDeadline,
+            block.timestamp > arbitrationDeadline,
             "Arbitration period has not expired yet"
         );
         require(!heldByDao(), "A DAO proposal about this project is pending");
@@ -219,8 +229,7 @@ contract ERC20Project is Initializable {
         totalLocked += amount - immediateAmount;
         projectValue += amount;
 
-        escrowed += amount;
-        token.safeTransferFrom(msg.sender, address(this), amount);
+        _pull(amount);
         emit SendFunds(msg.sender, amount, immediateBps);
     }
 
@@ -232,11 +241,11 @@ contract ERC20Project is Initializable {
         require(projectValue > 0, "Can't sign a contract with no funds in it.");
 
         arbitrationFee = (totalLocked * IGovernedEconomy(address(economy)).arbitrationFeeBps()) / 10000;
-        escrowed += arbitrationFee / 2;
-        token.safeTransferFrom(msg.sender, address(this), arbitrationFee / 2);
-
+        // The stage moves before the token is touched: a token that calls back (ERC777 hooks) finds the
+        // project signed and can't sign it again
         stage = Stage.Ongoing;
         emit ContractSigned(msg.sender);
+        _pull(arbitrationFee / 2);
 
         // Release immediate funds to contractor (taxed like any other payout)
         if (totalImmediate > 0) {
@@ -261,19 +270,51 @@ contract ERC20Project is Initializable {
         }
         if (authorFee > 0) {
             economy.updateEarnings(author, authorFee, address(token));
-            _send(author, authorFee);
+            _pay(author, authorFee);
             emit AuthorPaid(author, authorFee);
         }
         if (net > 0) {
             economy.updateEarnings(payee, net, address(token));
-            _send(payee, net);
+            _pay(payee, net);
         }
         return net;
     }
 
     function _send(address to, uint amount) private {
+        if (amount == 0) return; // some tokens refuse zero transfers
         escrowed -= amount;
         token.safeTransfer(to, amount);
+    }
+
+    /// Takes `amount` from the sender into escrow. A token that delivers less than it was asked to (a fee
+    /// on transfer) is refused: escrow must hold exactly what it owes.
+    function _pull(uint amount) private {
+        if (amount == 0) return; // some tokens refuse zero transfers
+        uint before = token.balanceOf(address(this));
+        escrowed += amount;
+        token.safeTransferFrom(msg.sender, address(this), amount);
+        require(token.balanceOf(address(this)) - before == amount, "Tokens that charge a fee on transfer are not supported");
+    }
+
+    /// Pays `to`, or credits it to `owed` if the transfer fails (a blocklisted address, a hook that
+    /// reverts): a party that can't be paid can't freeze a payout, a ruling or the DAO's overrule
+    function _pay(address to, uint amount) private {
+        if (amount == 0) return;
+        if (token.trySafeTransfer(to, amount)) {
+            escrowed -= amount;
+        } else {
+            owed[to] += amount; // still escrowed
+            emit PaymentOwed(to, amount);
+        }
+    }
+
+    /// What this project couldn't pay the sender when it was due
+    function claimOwed() external {
+        uint amount = owed[msg.sender];
+        require(amount > 0, "Nothing owed");
+        owed[msg.sender] = 0;
+        _send(msg.sender, amount);
+        emit OwedClaimed(msg.sender, amount);
     }
 
     function _payContractor(uint amount) private returns (uint) {
@@ -373,6 +414,8 @@ contract ERC20Project is Initializable {
     function arbitrate(uint256 percent, string memory rulingHash) public {
         require(msg.sender == arbiter, "Only the Arbiter can call this function");
         require(stage == Stage.Dispute, "Arbitration can only occur if the project is in dispute.");
+        // Within the timeout only: a hold on the timeout close is for the DAO, not a late ruling
+        require(block.timestamp <= arbitrationDeadline, "The arbitration period has ended");
         require(percent <= 100, "Resolution needs to be a number between 0 and 100");
 
         originalDisputeResolution = percent;
@@ -542,7 +585,7 @@ contract ERC20Project is Initializable {
     
     function daoVeto() public {
         require(msg.sender == daoTimelock, "Only the DAO Timelock can veto a project.");
-        require(stage != Stage.Closed, "Cannot veto a closed project.");
+        if (stage == Stage.Closed) return;
         stage = Stage.Closed;
         disputeResolution = 0; // Backers get everything back, less the platform fee
         // The platform fee on the refund goes to the treasury, so a vetoed project still costs something

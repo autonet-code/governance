@@ -156,7 +156,7 @@ modifier onlyGovernance() {
 | `setCoolingOffPeriod(uint)` | at least `minCoolingOffPeriod` ("Cooling-off below the minimum") | `CoolingOffPeriodSet` |
 | `setBackersVoteQuorum(uint)` | `5000..9900` | `BackersVoteQuorumSet` |
 | `setProjectThreshold(uint)` | none | `ProjectThresholdSet` |
-| `setAppealPeriod(uint)` | none | `AppealPeriodSet` |
+| `setAppealPeriod(uint)` | at most `MAX_PERIOD` (365 days) | `AppealPeriodSet` |
 | `setMaxImmediateBps(uint)` | `<= 5000` | `MaxImmediateBpsSet` |
 
 ### Proposal lifecycle
@@ -175,6 +175,7 @@ It calls the `ProposalLifecycle` library (`contracts/ProposalLifecycle.sol`), wh
 | `createERC20Project(..., string description, address tokenAddress)` | same | ERC20 clone |
 | `updateEarnings`, `updateSpendings`, `registerBacker`, `registerProjectRoles` | project clones only (`isProjectContract`) | |
 | `getUser(address) view` | anyone | Earnings, spendings (recorded plus `spentBy` on closed projects backed), role lists |
+| `ledgerOf(address) view` | anyone | Earnings and spendings only (what the REP claim reads) |
 | `getConfig() view`, `getNumberOfProjects() view` | anyone | |
 | `withdrawNative()`, `withdrawTokens(address)` | timelock | Sweep stray funds to the Registry |
 
@@ -192,13 +193,13 @@ mapping(address => mapping(address => uint256)) public claimedEarnings;   // [us
 mapping(address => mapping(address => uint256)) public claimedSpendings;  // [user][token]
 ```
 
-`claim()` reads `Economy.getUser(msg.sender)` and mints REP (`RepToken.mint`) for the unclaimed delta of earnings and spendings per token, priced by the Registry key `jurisdiction.economy.parity.<token>` (constitutional):
+`claim()` reads `Economy.ledgerOf(msg.sender)` and mints REP (`RepToken.mint`) for the unclaimed delta of earnings and spendings per token, priced by the Registry key `jurisdiction.economy.parity.<token>` (constitutional):
 
 ```
 rep = amount * parity / 1e18        (PARITY_ONE = 1e18; missing or 0 parity = no REP)
 ```
 
-The watermark advances even when parity is missing. See [autonet.md](autonet.md#parity-one-registry-key-one-formula) for how parity values encode decimals. Emits `ReputationClaimedFromEconomy(user, amount)`.
+The watermark advances even when parity is missing. It doesn't advance for a token whose parity isn't a plain number (that token is skipped until the value is fixed), and nothing is taken while `jurisdiction.economy.rep_rate_bps` is 0 or not a plain number (a pause loses nothing). See [autonet.md](autonet.md#parity-one-registry-key-one-formula) for how parity values encode decimals. Emits `ReputationClaimedFromEconomy(user, amount)`.
 
 ---
 
@@ -216,7 +217,7 @@ Stages: `Open, Pending, Ongoing, Dispute, Appealable, Appeal, Closed`. `Appeal` 
 | `signContract()` | contractor | Pending, after cooling-off, not held | Stakes half the arbitration fee (`totalLocked * arbitrationFeeBps / 10000`); releases immediate funds with fees |
 | `voteToReleasePayment()`, `voteToDispute()` | backers with locked funds | Ongoing | Weight = locked amount; quorum `backersVoteQuorumBps` of `totalLocked` |
 | `disputeAsContractor()`, `reimburse()` | contractor | Ongoing | |
-| `arbitrate(uint256 percent, string rulingHash)` | arbiter | Dispute | Opens the appeal window (`appealEnds = now + appealPeriod`) |
+| `arbitrate(uint256 percent, string rulingHash)` | arbiter | Dispute, until `arbitrationDeadline` | Opens the appeal window (`appealEnds = now + appealPeriod`) |
 | `registerDaoProposal(address[] targets, uint256[] values, bytes[] calldatas, bytes32 descriptionHash)` | anyone | Pending until `coolingOffPeriodEnds`, Dispute until `arbitrationDeadline`, Appealable until `appealEnds` | Checks via `governor.hashProposal` that the proposal is live and calls `daoVeto` or `daoOverrule` on this project; raises `heldUntil`. Emits `DaoProposalRegistered(proposalId, overrule, heldUntil)` |
 | `daoOverrule(uint256 percent, string rulingHash)` | timelock | Appealable inside the window (or later if an overrule was registered in Dispute or Appealable: `overruleFiled`), or Dispute after `appealPeriod` | |
 | `finalizeArbitration()` | anyone | Appealable after window, not held | |
