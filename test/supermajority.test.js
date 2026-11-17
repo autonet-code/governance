@@ -149,6 +149,11 @@ describe("Supermajority for constitutional proposals", function () {
             expect(await bpsOf(j, j.core.registry, r.encodeFunctionData("editRegistry", ["k", up.getFunction("upgradeToAndCall").selector]), "u3")).to.equal(0n);
         });
 
+        it("moving the Substrate's anchorer is protected on any target", async function () {
+            const sub = new ethers.Interface(["function setAnchorer(address)"]);
+            expect(await bpsOf(j, outsider.address, sub.encodeFunctionData("setAnchorer", [outsider.address]), "an1")).to.equal(6667n);
+        });
+
         it("a charter edit aimed at another registry is protected too (costless, and no address to fake)", async function () {
             const other = await createJurisdiction(a, { members: [a.address], amounts: [REP(1)] });
             expect(await bpsOf(j, other.core.registry, j.registry.interface.encodeFunctionData("editRegistry", [CHARTER, "x"]), "f1")).to.equal(6667n);

@@ -27,7 +27,8 @@ import "./IOptionSource.sol";
 ///
 /// Constitutional proposals: a proposal is protected, decided once when it is proposed, if any of its
 /// actions (see _isProtected) edits the Autonet charter or epoch rules or the economy's REP rate in a
-/// registry, upgrades a proxy (upgradeToAndCall or upgradeTo on any target), calls the timelock, calls this governor (every governance-only setting: voting delay and period, proposal
+/// registry, upgrades a proxy (upgradeToAndCall or upgradeTo on any target), sets the Substrate's
+/// anchorer (setAnchorer on any target), calls the timelock, calls this governor (every governance-only setting: voting delay and period, proposal
 /// threshold, quorum, supermajority, option sources, relay, updateTimelock), or calls the governance
 /// token for anything but reward epochs (minting, burning, minter and slasher rights, slashing,
 /// default delegation, its admin). So attaching or detaching a module that grants token rights is
@@ -91,6 +92,8 @@ contract HomebaseDAO is Initializable, GovernorUpgradeable, GovernorSettingsUpgr
     // UUPS (ERC-1967) upgrades, matched on any target like registry edits
     bytes4 private constant UPGRADE_TO_AND_CALL = bytes4(keccak256("upgradeToAndCall(address,bytes)"));
     bytes4 private constant UPGRADE_TO = bytes4(keccak256("upgradeTo(address)"));
+    // The Substrate's epoch anchorer, matched on any target too
+    bytes4 private constant SET_ANCHORER = bytes4(keccak256("setAnchorer(address)"));
 
     event ProposalSupermajority(uint256 indexed proposalId, uint256 bps);
     event SupermajoritySet(uint256 oldBps, uint256 newBps);
@@ -127,8 +130,9 @@ contract HomebaseDAO is Initializable, GovernorUpgradeable, GovernorSettingsUpgr
             // how votes run (only governance can call them, so every call here is a settings change)
             if (t == tl || t == address(this)) return true;
             bytes4 s = d.length < 4 ? bytes4(0) : bytes4(d);
-            // A proxy upgrade (the Substrate's) swaps the code under an address everything trusts
-            if (s == UPGRADE_TO_AND_CALL || s == UPGRADE_TO) return true;
+            // A proxy upgrade (the Substrate's) swaps the code under an address everything trusts; the
+            // Substrate's anchorer decides every mint root, a standing right as heavy as a minter's
+            if (s == UPGRADE_TO_AND_CALL || s == UPGRADE_TO || s == SET_ANCHORER) return true;
             // Voting power: minting, burning, minter and slasher rights, slashing, default delegation, admin
             if (t == tk) {
                 if (s != START_PASSIVE_EPOCH && s != START_DELEGATE_EPOCH && s != SET_DELEGATE_BAR) return true;
