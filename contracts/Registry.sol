@@ -283,7 +283,10 @@ contract Registry is IERC721Receiver, ReentrancyGuard, Initializable {
         return values;
     }
 
+    /// Set once, by the factory at creation, to the jurisdiction's RepToken. The jurisdiction earmarks
+    /// and pays out reward epochs, which no proposal can take back, so no vote may repoint it.
     function setJurisdictionAddress(address _jurisdictionAddress) external _regedit {
+        require(jurisdictionAddress == address(0), "Registry: jurisdiction already set");
         require(_jurisdictionAddress != address(0), "Jurisdiction address cannot be zero");
         jurisdictionAddress = _jurisdictionAddress;
         emit JurisdictionAddressSet(_jurisdictionAddress);

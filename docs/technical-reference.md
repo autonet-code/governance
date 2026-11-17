@@ -106,7 +106,7 @@ function initialize(address _owner, address _wrapper) external initializer   // 
 | `editRegistry(string key, string value)` | `owner` or `wrapper` | Emits `RegistryUpdated` |
 | `batchEditRegistry(string[] keys, string[] values)` | `owner` or `wrapper` | `RegistryUpdated` per key |
 | `getRegistryValue(string)`, `getAllKeys()`, `getAllValues()` | anyone | |
-| `setJurisdictionAddress(address)` | `owner` or `wrapper` | |
+| `setJurisdictionAddress(address)` | `owner` or `wrapper` | Once: the factory sets it to the token at creation |
 | `transferOwnership(address)` | `owner` | Once: the factory's handover to the Timelock; reverts afterwards |
 | `transferETH(address payable to, uint256 amount)` | `owner` | `nonReentrant`, unreserved balance only, metered |
 | `transferERC20(address token, address to, uint256 amount)` | `owner` | `nonReentrant`, unreserved, metered |
