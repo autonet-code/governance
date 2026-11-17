@@ -314,6 +314,39 @@ describe("Projects guards", function () {
             }
         });
 
+        it("a call to a function the Economy doesn't have reverts; a plain transfer is still taken", async function () {
+            // A proposal with a misspelled setter must fail, not pass and change nothing
+            const misspelled = ethers.id("setPlatformFees(uint256)").slice(0, 10) + "00".repeat(32);
+            await expect(timelock.sendTransaction({ to: await economy.getAddress(), data: misspelled })).to.be.reverted;
+            // A project-only call aimed at the Economy
+            const p = await native();
+            await expect(timelock.sendTransaction({ to: await economy.getAddress(), data: data(p, "daoVeto") })).to.be.reverted;
+            await expect(timelock.sendTransaction({ to: await economy.getAddress(), value: 1n }))
+                .to.emit(economy, "InboundValue");
+        });
+
+        it("a project created with one party named lists nobody yet, and each party once when both are named", async function () {
+            const p = await projectFrom(await (await economy.connect(author).createProject("o", contractor.address,
+                ethers.ZeroAddress, "t", "r", "d", 0)).wait());
+            expect(await p.stage()).to.equal(Stage.Open);
+            expect(await p.contractor()).to.equal(ethers.ZeroAddress);
+            expect((await economy.getUser(contractor.address)).projectsAsContractor.length).to.equal(0);
+            await p.connect(author).setParties(contractor.address, arbiter.address, "t", DURATION);
+            expect((await economy.getUser(contractor.address)).projectsAsContractor).to.deep.equal([await p.getAddress()]);
+            expect((await economy.getUser(arbiter.address)).projectsAsArbiter).to.deep.equal([await p.getAddress()]);
+            expect((await economy.getUser(author.address)).projectsAsAuthor).to.deep.equal([await p.getAddress()]);
+        });
+
+        it("a backer who withdraws everything and funds again is listed once", async function () {
+            const p = await native();
+            await p.connect(backer).sendFunds({ value: E(1) });
+            await p.connect(backer).withdrawAsContributor();
+            await p.connect(backer).sendFunds({ value: E(2) });
+            expect(await p.backers(0)).to.equal(backer.address);
+            await expect(p.backers(1)).to.be.reverted;
+            expect((await p.contributions(backer.address)).total).to.equal(E(2));
+        });
+
         it("native funding of zero is refused", async function () {
             const p = await native();
             await expect(p.connect(backer).sendFunds({ value: 0 })).to.be.revertedWith("Amount must be greater than zero.");

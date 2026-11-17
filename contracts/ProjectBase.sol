@@ -31,7 +31,8 @@ abstract contract ProjectBase is Initializable {
     address public arbiter;
     string public termsHash;
     string public repo;
-    address[] public backers;
+    address[] public backers; // everyone who ever funded, once each
+    mapping(address => bool) private _listedBacker;
 
     // Immediate release: backers can specify what portion is available to contractor at signing
     struct Contribution {
@@ -168,21 +169,22 @@ abstract contract ProjectBase is Initializable {
         economy = IEconomy(_economy);
         name = _name;
         author = _author;
-        contractor = _contractor;
-        arbiter = _arbiter;
         termsHash = _termsHash;
         repo = _repo;
         // The DAO that can veto and overrule this project is the Economy's, as it is now
         daoTimelock = IGovernedEconomy(_economy).timelockAddress();
         daoGovernor = IGovernedEconomy(_economy).governorAddress();
 
-        economy.registerProjectRoles(address(this), _author, _contractor, _arbiter);
-
         if (_contractor != address(0) && _arbiter != address(0)) {
             // Parties named at creation get the same cooling-off as setParties
+            contractor = _contractor;
+            arbiter = _arbiter;
+            economy.registerProjectRoles(address(this), _author, _contractor, _arbiter);
             _fixTerms(_duration);
             stage = Stage.Pending;
         } else {
+            // One party alone names nobody: both come with setParties, and are listed once, then
+            economy.registerProjectRoles(address(this), _author, address(0), address(0));
             // No parties, no terms yet. Only a veto can take a fee from an open project, and it takes
             // the platform fee of this moment, which every backer can read before funding
             terms.platformFeeBps = uint16(IGovernedEconomy(_economy).platformFeeBps());
@@ -235,7 +237,9 @@ abstract contract ProjectBase is Initializable {
 
         uint immediateAmount = (amount * immediateBps) / 10000;
 
-        if (contributions[who].total == 0) {
+        if (!_listedBacker[who]) {
+            // Once, also for a backer who withdrew everything and funds again
+            _listedBacker[who] = true;
             backers.push(who);
             economy.registerBacker(who);
         }

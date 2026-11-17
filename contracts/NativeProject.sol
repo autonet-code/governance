@@ -41,8 +41,11 @@ contract NativeProject is ProjectBase {
         _fund(msg.sender, msg.value, immediateBps);
     }
 
-    function _currency() internal view override returns (address) {
-        return economy.NATIVE_CURRENCY();
+    // What the Economy's ledger calls the native currency (Economy.NATIVE_CURRENCY)
+    address private constant NATIVE_CURRENCY = 0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE;
+
+    function _currency() internal pure override returns (address) {
+        return NATIVE_CURRENCY;
     }
 
     function _collect(uint amount) internal override {

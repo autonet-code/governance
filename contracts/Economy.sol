@@ -192,7 +192,9 @@ contract Economy is IEconomy, Initializable {
         erc20ProjectImplementation = _erc20;
     }
     
-    fallback() external payable { emit InboundValue(); }
+    // Plain transfers only. There is no fallback: a call to a function the Economy doesn't have (a
+    // misspelled setter in a proposal, a project's call sent here by mistake) reverts instead of
+    // succeeding and changing nothing
     receive() external payable { emit InboundValue(); }
 
     // Voting delay, voting period and timelock delay: the time a DAO proposal takes at least
