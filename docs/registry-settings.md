@@ -8,24 +8,27 @@ Related: [economy.md](economy.md) (what the parameters do in the project lifecyc
 
 Setters are `onlyGovernance`: the Economy's `admin` until `setDaoAddresses` runs, the Timelock after. `EconomySetup.prepareInstallation` sets the initial values (except `maxImmediateBps`) from `EconomySetup.Params`, then sets the DAO addresses, in the same transaction.
 
-| Parameter | Unit | Default | Bounds | Setter | Read by projects |
+| Parameter | Unit | Default | Bounds | Setter | Used by projects |
 |-----------|------|---------|--------|--------|------------------|
-| `platformFeeBps` | bps | 100 (1%) | 100 (`MIN_PLATFORM_FEE_BPS`) to 5000 | `setPlatformFee(uint)` | On every fee-path payout |
-| `authorFeeBps` | bps of payout after platform fee | 100 (1%) | at most 2500 (`MAX_AUTHOR_FEE_BPS`) | `setAuthorFee(uint)` | On every contractor payout |
-| `arbitrationFeeBps` | bps of `totalLocked` | `EconomySetup.Params.arbitrationFeeBps` | at most 2500 (`MAX_ARBITRATION_FEE_BPS`) | `setArbitrationFee(uint)` | Once, at signing |
+| `platformFeeBps` | bps | 100 (1%) | 100 (`MIN_PLATFORM_FEE_BPS`) to 5000 | `setPlatformFee(uint)` | Fixed when the parties are named; on every fee-path payout and on a veto's refunds |
+| `authorFeeBps` | bps of payout after platform fee | 100 (1%) | at most 2500 (`MAX_AUTHOR_FEE_BPS`) | `setAuthorFee(uint)` | Fixed when the parties are named; on every contractor payout |
+| `arbitrationFeeBps` | bps of a disputed share | `EconomySetup.Params.arbitrationFeeBps` | at most 2500 (`MAX_ARBITRATION_FEE_BPS`) | `setArbitrationFee(uint)` | Fixed when the parties are named; a backer's deposit to dispute, matched by the contractor to contest |
 | `coolingOffPeriod` | seconds | 86400 (1 day) | at least `minCoolingOffPeriod` | `setCoolingOffPeriod(uint)` | Once, when parties are set |
-| `backersVoteQuorumBps` | bps of `totalLocked` | 7000 (70%) | 5000 to 9900 | `setBackersVoteQuorum(uint)` | On each backer vote |
+| `disputeWindow` | seconds | 604800 (7 days) | above 0, at most 365 days | `setDisputeWindow(uint)` | Fixed when the parties are named; backers' time to dispute their share after the contractor declares the work done |
+| `contestWindow` | seconds | 259200 (3 days) | above 0, at most 365 days | `setContestWindow(uint)` | Fixed when the parties are named; the contractor's time to contest the disputes after the dispute window |
 | `projectThreshold` | REP (18 decimals) | 0 | none | `setProjectThreshold(uint)` | REP balance to create a project |
-| `appealPeriod` | seconds | 604800 (7 days) | none | `setAppealPeriod(uint)` | At ruling, as set; also the arbiter's exclusive window. Projects only; ContentCourt has its own `appealPeriod` |
-| `arbitrationTimeout` | seconds | 2592000 (30 days) | none | `setArbitrationTimeout(uint)` | When a dispute starts, as `arbitrationDeadline`; after it anyone can close an unruled dispute with a full refund |
+| `appealPeriod` | seconds | 604800 (7 days) | at most 365 days | `setAppealPeriod(uint)` | Fixed when the parties are named; the appeal window after a ruling, and the arbiter's exclusive window. Projects only; ContentCourt has its own `appealPeriod` |
+| `arbitrationTimeout` | seconds | 2592000 (30 days) | at most 365 days | `setArbitrationTimeout(uint)` | Fixed when the parties are named; `arbitrationDeadline` counts from the contest, and after it anyone can close an unruled dispute (disputed shares and deposits go back) |
 | `maxImmediateBps` | bps per contribution | 2000 (20%) | 0 to 5000 | `setMaxImmediateBps(uint)` | On each contribution |
 | implementations | addresses | set by the setup | fixed after the handover | `setImplementations(native, erc20)` (setup only) | |
+
+A project copies the fees and periods above when its parties are named and runs on that copy (`terms()`), so a proposal that changes one reaches the projects whose parties are named afterwards, never money already committed under the old value ([economy.md](economy.md#terms)). A project's maximum duration is not a jurisdiction setting: its author sets it when naming the parties.
 
 `minCoolingOffPeriod` is not governed: `EconomySetup` sets it from its immutable before the hand-over (`setMinCoolingOffPeriod`, admin only), 1 day by default and 60 seconds on chain 31337. Projects don't floor cooling-off or the appeal window at a proposal lifecycle; a DAO proposal registered inside them holds them instead ([economy.md](economy.md#dao-proposal-holds)).
 
 `proposalLifecycle()` is `governor.votingDelay() + governor.votingPeriod() + timelock.getMinDelay()`, in seconds (the Governor clock is timestamp based).
 
-`EconomySetup` passes `arbitrationFeeBps` to the Economy's `initialize`. `coolingOffPeriod` and `appealPeriod` in `Params` are seconds; `coolingOffPeriod` must be at least the setup's `minCoolingOffPeriod`. The setup also sets the project implementations it holds; `maxImmediateBps` keeps the default from `initialize` until a proposal changes it.
+`EconomySetup` passes `arbitrationFeeBps` to the Economy's `initialize`. `coolingOffPeriod`, `disputeWindow`, `contestWindow` and `appealPeriod` in `Params` are seconds; `coolingOffPeriod` must be at least the setup's `minCoolingOffPeriod`. The setup also sets the project implementations it holds; `maxImmediateBps` keeps the default from `initialize` until a proposal changes it.
 
 ### Example proposal
 
@@ -119,5 +122,5 @@ Calldata: batchEditRegistry(
 
 | Contract | Event |
 |----------|-------|
-| Economy | `PlatformFeeSet`, `AuthorFeeSet`, `ArbitrationFeeSet`, `MinCoolingOffPeriodSet`, `CoolingOffPeriodSet`, `BackersVoteQuorumSet`, `ProjectThresholdSet`, `AppealPeriodSet`, `MaxImmediateBpsSet`, `DaoAddressesSet`, `AdminTransferred` |
+| Economy | `PlatformFeeSet`, `AuthorFeeSet`, `ArbitrationFeeSet`, `MinCoolingOffPeriodSet`, `CoolingOffPeriodSet`, `DisputeWindowSet`, `ContestWindowSet`, `ProjectThresholdSet`, `AppealPeriodSet`, `ArbitrationTimeoutSet`, `MaxImmediateBpsSet`, `DaoAddressesSet`, `AdminTransferred` |
 | Registry | `RegistryUpdated(key, value)` from `editRegistry` and once per key from `batchEditRegistry` |

@@ -17,9 +17,10 @@ contract EconomySetup is ModuleSetup {
         uint256 platformFeeBps;
         uint256 authorFeeBps;
         uint256 coolingOffPeriod;  // seconds
-        uint256 backersQuorumBps;
+        uint256 disputeWindow;     // seconds: backers' time to dispute after the contractor declares the work done
         uint256 projectThreshold;  // REP needed to create a project
         uint256 appealPeriod;      // seconds
+        uint256 contestWindow;     // seconds: the contractor's time to contest the disputes
     }
 
     // The Economy and its REP claim are clones of these, initialized here in the same transaction
@@ -54,7 +55,8 @@ contract EconomySetup is ModuleSetup {
         economy.setPlatformFee(p.platformFeeBps);
         economy.setAuthorFee(p.authorFeeBps);
         economy.setCoolingOffPeriod(p.coolingOffPeriod);
-        economy.setBackersVoteQuorum(p.backersQuorumBps);
+        economy.setDisputeWindow(p.disputeWindow);
+        economy.setContestWindow(p.contestWindow);
         economy.setProjectThreshold(p.projectThreshold);
         economy.setAppealPeriod(p.appealPeriod);
         // From here on only the timelock governs it

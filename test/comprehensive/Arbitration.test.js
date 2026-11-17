@@ -1,8 +1,9 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
-const { passCoolingOff } = require("../helpers/coolingOff");
 const { deployClone } = require("../helpers/clones");
+const P = require("../helpers/projects");
+const { Stage, DAY } = P;
 
 /**
  * Comprehensive Arbitration Tests
@@ -17,59 +18,47 @@ describe("Comprehensive Arbitration Tests", function () {
     let economy, nativeProjectImpl, erc20ProjectImpl, testToken, mockRepToken, mockGovernor;
     let deployer, timelock, registry, author, contractor, arbiter, backer1, backer2, backer3;
 
-    const ARBITRATION_FEE_BPS = 100; // 1%
-    const PLATFORM_FEE_BPS = 250;
-    const AUTHOR_FEE_BPS = 500;
+    const ARBITRATION_FEE_BPS = 100n; // 1%
+    const PLATFORM_FEE_BPS = 250n;
+    const AUTHOR_FEE_BPS = 500n;
     const PROJECT_THRESHOLD = ethers.parseEther("1000");
+    const ARBITRATION_TIMEOUT = 30n * BigInt(DAY); // the Economy's default
 
-    async function createERC20Project() {
-        const tx = await economy.connect(author).createERC20Project(
-            "Test Project", contractor.address, arbiter.address, "terms", "repo", "desc",
-            await testToken.getAddress()
-        );
-        const receipt = await tx.wait();
-        const projectAddress = receipt.logs.find(log => log.eventName === 'NewProject').args.contractAddress;
-        return ethers.getContractAt("ERC20Project", projectAddress);
-    }
+    const platformFee = (x) => x * PLATFORM_FEE_BPS / 10000n;
+    // What the contractor receives of a payout of x: the platform fee first, the author fee on the rest
+    const net = (x) => {
+        const remainder = x - platformFee(x);
+        return remainder - remainder * AUTHOR_FEE_BPS / 10000n;
+    };
+    // What a backer puts down to dispute a locked share
+    const deposit = (locked) => locked * ARBITRATION_FEE_BPS / 10000n;
 
-    async function createNativeProject() {
-        const tx = await economy.connect(author).createProject(
-            "Test Project", contractor.address, arbiter.address, "terms", "repo", "desc"
-        );
-        const receipt = await tx.wait();
-        const projectAddress = receipt.logs.find(log => log.eventName === 'NewProject').args.contractAddress;
-        return ethers.getContractAt("NativeProject", projectAddress);
-    }
+    const createERC20Project = () =>
+        P.createProject(economy, { author, contractor, arbiter, token: testToken, name: "Test Project" });
+    const createNativeProject = () =>
+        P.createProject(economy, { author, contractor, arbiter, name: "Test Project" });
 
+    const held = async (project) => P.balanceOf(project, await project.getAddress());
+
+    // backer1 funds the project and the contractor signs
     async function setupAndSign(project, amount, immediateBps = 0n) {
-        await testToken.connect(backer1).approve(await project.getAddress(), amount);
-        if (immediateBps > 0) {
-            await project.connect(backer1).sendFundsWithImmediate(amount, immediateBps);
-        } else {
-            await project.connect(backer1).sendFunds(amount);
-        }
+        await P.fund(project, backer1, amount, immediateBps);
+        await P.sign(project, contractor);
 
         const immediate = (amount * immediateBps) / 10000n;
         const locked = amount - immediate;
-        const arbitrationFee = (locked * BigInt(ARBITRATION_FEE_BPS)) / 10000n;
-        const contractorStake = arbitrationFee / 2n;
-
-        await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
-
-        const coolingOff = await economy.coolingOffPeriod();
-        await time.increase(coolingOff + 1n);
-        await passCoolingOff(project);
-        await project.connect(contractor).signContract();
-
-        return { immediate, locked, arbitrationFee };
+        return { immediate, locked, arbitrationFee: deposit(locked) };
     }
 
-    async function disputeAndArbitrate(project, percent) {
-        await project.connect(contractor).disputeAsContractor();
+    // The backers dispute, the contractor contests, the arbiter rules and the appeal period passes
+    async function disputeAndRule(project, percent, backers = [backer1]) {
+        await P.toDispute(project, contractor, backers);
         await project.connect(arbiter).arbitrate(percent, "ruling_hash");
+        await time.increaseTo((await project.appealEnds()) + 1n);
+    }
 
-        const appealPeriod = await economy.appealPeriod();
-        await time.increase(appealPeriod + 1n);
+    async function disputeAndArbitrate(project, percent, backers = [backer1]) {
+        await disputeAndRule(project, percent, backers);
         await project.finalizeArbitration();
     }
 
@@ -113,181 +102,175 @@ describe("Comprehensive Arbitration Tests", function () {
         const rulingPercentages = [0, 1, 25, 33, 50, 67, 75, 99, 100];
 
         rulingPercentages.forEach(percent => {
-            it(`should correctly handle ${percent}% ruling with zero balance after`, async function() {
+            it(`divides the disputed share and both deposits by a ${percent}% ruling, with zero balance after`, async function() {
                 const project = await createERC20Project();
                 const amount = ethers.parseEther("1000");
+                const p = BigInt(percent);
 
                 const { locked, arbitrationFee } = await setupAndSign(project, amount);
-                await disputeAndArbitrate(project, percent);
+                await disputeAndRule(project, percent);
 
-                // Calculate expected distributions
-                const backersArbShare = arbitrationFee - (arbitrationFee / 2n);
-                const pool = locked - backersArbShare;
-                const contractorPool = (pool * BigInt(percent)) / 100n;
-                const backersPool = pool - contractorPool;
+                // The contractor matched the backer's deposit; finalizing pushes back the part of it
+                // the ruling doesn't charge them
+                expect(await P.gained(project, contractor, () => project.connect(backer2).finalizeArbitration(), false))
+                    .to.equal(arbitrationFee * p / 100n);
+                expect(await project.disputeResolution()).to.equal(p);
 
-                // Contractor withdraws (only if they have something)
+                // The contractor's part of the disputed share, taxed like any payout
+                const contractorPool = (locked * p) / 100n;
                 if (percent > 0) {
-                    const contractorBalanceBefore = await testToken.balanceOf(contractor.address);
-                    await project.connect(contractor).withdrawAsContractor();
-                    const contractorBalanceAfter = await testToken.balanceOf(contractor.address);
-
-                    const platformFee = (contractorPool * BigInt(PLATFORM_FEE_BPS)) / 10000n;
-                    const remainder = contractorPool - platformFee;
-                    const authorFee = (remainder * BigInt(AUTHOR_FEE_BPS)) / 10000n;
-                    const expectedContractor = remainder - authorFee;
-                    expect(contractorBalanceAfter - contractorBalanceBefore).to.equal(expectedContractor);
+                    expect(await P.gained(project, contractor, () => project.connect(contractor).withdrawAsContractor()))
+                        .to.equal(net(contractorPool));
+                } else {
+                    await expect(project.connect(contractor).withdrawAsContractor()).to.be.revertedWith("Nothing to withdraw");
                 }
 
-                // Backer withdraws
-                const backerBalanceBefore = await testToken.balanceOf(backer1.address);
-                await project.connect(backer1).withdrawAsContributor();
-                const backerBalanceAfter = await testToken.balanceOf(backer1.address);
-
-                expect(backerBalanceAfter - backerBalanceBefore).to.equal(backersPool);
+                // The backer: the rest of the share, and the part of the deposit the ruling leaves them
+                const backerBack = (locked * (100n - p)) / 100n + (arbitrationFee * (100n - p)) / 100n;
+                expect(await P.gained(project, backer1, () => project.connect(backer1).withdrawAsContributor()))
+                    .to.equal(backerBack);
 
                 // KEY INVARIANT: Zero balance
-                const finalBalance = await testToken.balanceOf(await project.getAddress());
-                console.log(`${percent}% ruling - Final balance: ${finalBalance.toString()}`);
-                expect(finalBalance).to.equal(0);
+                expect(await held(project)).to.equal(0);
             });
         });
     });
 
     describe("Arbitration with Immediate Release", function() {
 
-        it("should correctly handle arbitration when immediate was released", async function() {
+        it("handles arbitration when an immediate portion was released at signing", async function() {
             const project = await createERC20Project();
             const amount = ethers.parseEther("1000");
             const immediateBps = 2000n; // 20%
 
             const { immediate, locked, arbitrationFee } = await setupAndSign(project, amount, immediateBps);
 
-            // Verify immediate was released
+            // The immediate portion left at signing; only the locked part can be disputed
             expect(await project.immediateReleased()).to.equal(immediate);
+            expect(await held(project)).to.equal(locked);
 
             await disputeAndArbitrate(project, 50);
+            expect(await project.totalDisputed()).to.equal(locked);
 
-            // Contractor and backer withdraw
-            await project.connect(contractor).withdrawAsContractor();
-            await project.connect(backer1).withdrawAsContributor();
+            expect(await P.gained(project, contractor, () => project.connect(contractor).withdrawAsContractor()))
+                .to.equal(net(locked * 50n / 100n));
+            expect(await P.gained(project, backer1, () => project.connect(backer1).withdrawAsContributor()))
+                .to.equal(locked * 50n / 100n + arbitrationFee * 50n / 100n);
 
             // Zero balance
-            expect(await testToken.balanceOf(await project.getAddress())).to.equal(0);
+            expect(await held(project)).to.equal(0);
         });
 
-        it("should correctly calculate shares based on locked (not total contribution)", async function() {
+        it("calculates shares and deposits from the locked amount (not the total contribution)", async function() {
             const project = await createERC20Project();
 
             // Backer1: 1000 at 0% = 1000 locked
             // Backer2: 1000 at 20% = 800 locked
             const amount = ethers.parseEther("1000");
-            await testToken.connect(backer1).approve(await project.getAddress(), amount);
-            await testToken.connect(backer2).approve(await project.getAddress(), amount);
-            await project.connect(backer1).sendFunds(amount);
-            await project.connect(backer2).sendFundsWithImmediate(amount, 2000n);
+            await P.fund(project, backer1, amount);
+            await P.fund(project, backer2, amount, 2000n);
 
             const locked1 = amount;
             const locked2 = amount - (amount * 2000n) / 10000n;
-            const totalLocked = locked1 + locked2;
 
-            // Sign
-            const arbitrationFee = (totalLocked * BigInt(ARBITRATION_FEE_BPS)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
-
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract();
+            await P.sign(project, contractor);
 
             // 0% ruling - all to backers
-            await disputeAndArbitrate(project, 0);
+            await disputeAndArbitrate(project, 0, [backer1, backer2]);
 
-            const backersArbShare = arbitrationFee - (arbitrationFee / 2n);
-            const pool = totalLocked - backersArbShare;
+            expect(await project.depositOf(backer1.address)).to.equal(deposit(locked1));
+            expect(await project.depositOf(backer2.address)).to.equal(deposit(locked2));
+            expect(await project.arbitrationFee()).to.equal(deposit(locked1) + deposit(locked2));
 
-            // Backer1 should get locked1/totalLocked * pool
-            const expected1 = (pool * locked1) / totalLocked;
-            const expected2 = (pool * locked2) / totalLocked;
+            // Each gets the locked share back with the whole deposit: the contractor lost and pays the fee
+            const expected1 = locked1 + deposit(locked1);
+            const expected2 = locked2 + deposit(locked2);
 
-            const balance1Before = await testToken.balanceOf(backer1.address);
-            const balance2Before = await testToken.balanceOf(backer2.address);
+            const got1 = await P.gained(project, backer1, () => project.connect(backer1).withdrawAsContributor());
+            const got2 = await P.gained(project, backer2, () => project.connect(backer2).withdrawAsContributor());
 
-            await project.connect(backer1).withdrawAsContributor();
-            await project.connect(backer2).withdrawAsContributor();
-
-            const balance1After = await testToken.balanceOf(backer1.address);
-            const balance2After = await testToken.balanceOf(backer2.address);
-
-            // Backer1 should get more than backer2 (1000/1800 vs 800/1800)
-            expect(balance1After - balance1Before).to.equal(expected1);
-            expect(balance2After - balance2Before).to.equal(expected2);
-            expect(balance1After - balance1Before).to.be.gt(balance2After - balance2Before);
+            // Backer1 gets more than backer2 (1000 locked against 800)
+            expect(got1).to.equal(expected1);
+            expect(got2).to.equal(expected2);
+            expect(got1).to.be.gt(got2);
 
             // Zero balance (0% ruling = contractor gets nothing, so no withdraw needed)
-            expect(await testToken.balanceOf(await project.getAddress())).to.equal(0);
+            await expect(project.connect(contractor).withdrawAsContractor()).to.be.revertedWith("Nothing to withdraw");
+            expect(await held(project)).to.equal(0);
         });
     });
 
     describe("Arbiter Fee Payment", function() {
 
-        it("should pay arbiter the arbitration fee minus the platform fee", async function() {
+        it("pays the arbiter the arbitration fee minus the platform fee", async function() {
             const project = await createERC20Project();
             const amount = ethers.parseEther("1000");
 
             const { arbitrationFee } = await setupAndSign(project, amount);
 
             const arbiterBalanceBefore = await testToken.balanceOf(arbiter.address);
+            const registryBalanceBefore = await testToken.balanceOf(registry.address);
 
             await disputeAndArbitrate(project, 50);
 
-            const arbiterBalanceAfter = await testToken.balanceOf(arbiter.address);
-
-            const arbiterNet = arbitrationFee - (arbitrationFee * (await economy.platformFeeBps())) / 10000n;
-            expect(arbiterBalanceAfter - arbiterBalanceBefore).to.equal(arbiterNet);
+            // The fee is the backers' deposits, not the two sides' deposits together
+            expect(await project.arbitrationFee()).to.equal(arbitrationFee);
+            const arbiterNet = arbitrationFee - platformFee(arbitrationFee);
+            expect((await testToken.balanceOf(arbiter.address)) - arbiterBalanceBefore).to.equal(arbiterNet);
+            expect((await testToken.balanceOf(registry.address)) - registryBalanceBefore).to.equal(platformFee(arbitrationFee));
         });
 
-        it("should mark arbitrationFeePaidOut as true after ruling", async function() {
+        it("marks the fee as charged once the ruling is final, not before", async function() {
             const project = await createERC20Project();
             const amount = ethers.parseEther("1000");
 
             await setupAndSign(project, amount);
-            await disputeAndArbitrate(project, 50);
+            await disputeAndRule(project, 50);
 
-            expect(await project.arbitrationFeePaidOut()).to.equal(true);
+            // An open ruling has charged nobody yet: a veto would still return the deposits in full
+            expect(await project.feeCharged()).to.equal(false);
+            await project.finalizeArbitration();
+
+            expect(await project.feeCharged()).to.equal(true);
         });
     });
 
     describe("Arbitration Timeout", function() {
 
-        it("should allow closing project after arbitration timeout", async function() {
+        it("lets anyone close the project after the arbitration timeout, with shares and deposits returned and no fee", async function() {
             const project = await createERC20Project();
             const amount = ethers.parseEther("1000");
 
-            await setupAndSign(project, amount);
+            const { locked, arbitrationFee } = await setupAndSign(project, amount);
 
             // Enter dispute
-            await project.connect(contractor).disputeAsContractor();
+            await P.toDispute(project, contractor, [backer1]);
+            const deadline = BigInt(await time.latest()) + ARBITRATION_TIMEOUT;
+            expect(await project.arbitrationDeadline()).to.equal(deadline);
 
-            // Wait for arbitration timeout (150 days)
-            const ARBITRATION_TIMEOUT = 150n * 24n * 60n * 60n;
-            await time.increase(ARBITRATION_TIMEOUT + 1n);
+            // The last moment of the timeout is still the arbiter's
+            await time.setNextBlockTimestamp(deadline);
+            await expect(project.arbitrationPeriodExpired()).to.be.revertedWith("Arbitration period has not expired yet");
 
-            // Anyone can call arbitrationPeriodExpired
-            await project.arbitrationPeriodExpired();
+            // Anyone can call arbitrationPeriodExpired, which pushes the contractor's deposit back
+            expect(await P.gained(project, contractor, () => project.connect(backer2).arbitrationPeriodExpired(), false))
+                .to.equal(arbitrationFee);
 
-            expect(await project.stage()).to.equal(6); // Closed
+            expect(await project.stage()).to.equal(Stage.Closed);
+            expect(await P.gained(project, backer1, () => project.connect(backer1).withdrawAsContributor()))
+                .to.equal(locked + arbitrationFee);
+            expect(await testToken.balanceOf(arbiter.address)).to.equal(0);
+            expect(await testToken.balanceOf(registry.address)).to.equal(0);
+            expect(await held(project)).to.equal(0);
         });
 
-        it("should NOT allow arbitration after project closed via timeout", async function() {
+        it("does not allow arbitration after the project closed via timeout", async function() {
             const project = await createERC20Project();
             const amount = ethers.parseEther("1000");
 
             await setupAndSign(project, amount);
-            await project.connect(contractor).disputeAsContractor();
+            await P.toDispute(project, contractor, [backer1]);
 
-            const ARBITRATION_TIMEOUT = 150n * 24n * 60n * 60n;
             await time.increase(ARBITRATION_TIMEOUT + 1n);
             await project.arbitrationPeriodExpired();
 
@@ -299,37 +282,37 @@ describe("Comprehensive Arbitration Tests", function () {
 
     describe("Native Project Arbitration", function() {
 
-        it("should correctly handle native project arbitration with zero balance", async function() {
+        it("handles native project arbitration with zero balance", async function() {
             const project = await createNativeProject();
             const amount = ethers.parseEther("1");
 
-            await project.connect(backer1).sendFunds({ value: amount });
+            const { locked, arbitrationFee } = await setupAndSign(project, amount);
 
-            const arbitrationFee = (amount * BigInt(ARBITRATION_FEE_BPS)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
+            await disputeAndRule(project, 50);
+            // Both deposits are in the project until the ruling is final
+            expect(await held(project)).to.equal(locked + 2n * arbitrationFee);
 
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract({ value: contractorStake });
+            const arbiterGain = await P.gained(project, arbiter, async () => {
+                const before = await P.balanceOf(project, contractor);
+                const tx = await project.connect(arbiter).finalizeArbitration();
+                await tx.wait();
+                expect((await P.balanceOf(project, contractor)) - before).to.equal(arbitrationFee * 50n / 100n);
+                return tx;
+            });
+            expect(arbiterGain).to.equal(arbitrationFee - platformFee(arbitrationFee));
 
-            await project.connect(contractor).disputeAsContractor();
-            await project.connect(arbiter).arbitrate(50, "ruling_hash");
+            expect(await P.gained(project, contractor, () => project.connect(contractor).withdrawAsContractor()))
+                .to.equal(net(locked * 50n / 100n));
+            expect(await P.gained(project, backer1, () => project.connect(backer1).withdrawAsContributor()))
+                .to.equal(locked * 50n / 100n + arbitrationFee * 50n / 100n);
 
-            const appealPeriod = await economy.appealPeriod();
-            await time.increase(appealPeriod + 1n);
-            await project.finalizeArbitration();
-
-            await project.connect(contractor).withdrawAsContractor();
-            await project.connect(backer1).withdrawAsContributor();
-
-            expect(await ethers.provider.getBalance(await project.getAddress())).to.equal(0);
+            expect(await held(project)).to.equal(0);
         });
     });
 
     describe("Multiple Backers Arbitration", function() {
 
-        it("should distribute to 3 backers proportionally after 33% ruling", async function() {
+        it("gives each of 3 backers their part of their own share after a 33% ruling", async function() {
             const project = await createERC20Project();
 
             const amount1 = ethers.parseEther("300");
@@ -337,39 +320,29 @@ describe("Comprehensive Arbitration Tests", function () {
             const amount3 = ethers.parseEther("400");
             const totalLocked = amount1 + amount2 + amount3;
 
-            await testToken.connect(backer1).approve(await project.getAddress(), amount1);
-            await testToken.connect(backer2).approve(await project.getAddress(), amount2);
-            await testToken.connect(backer3).approve(await project.getAddress(), amount3);
+            await P.fund(project, backer1, amount1);
+            await P.fund(project, backer2, amount2);
+            await P.fund(project, backer3, amount3);
 
-            await project.connect(backer1).sendFunds(amount1);
-            await project.connect(backer2).sendFunds(amount2);
-            await project.connect(backer3).sendFunds(amount3);
+            await P.sign(project, contractor);
 
-            // Sign
-            const arbitrationFee = (totalLocked * BigInt(ARBITRATION_FEE_BPS)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
-
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract();
-
-            // 33% ruling
-            await disputeAndArbitrate(project, 33);
+            // 33% ruling over all three shares
+            await disputeAndArbitrate(project, 33, [backer1, backer2, backer3]);
+            expect(await project.totalDisputed()).to.equal(totalLocked);
+            expect(await project.arbitrationFee()).to.equal(deposit(amount1) + deposit(amount2) + deposit(amount3));
 
             // All withdraw
-            await project.connect(contractor).withdrawAsContractor();
-            await project.connect(backer1).withdrawAsContributor();
-            await project.connect(backer2).withdrawAsContributor();
-            await project.connect(backer3).withdrawAsContributor();
+            expect(await P.gained(project, contractor, () => project.connect(contractor).withdrawAsContractor()))
+                .to.equal(net(totalLocked * 33n / 100n));
+            for (const [backer, amount] of [[backer1, amount1], [backer2, amount2], [backer3, amount3]]) {
+                expect(await P.gained(project, backer, () => project.connect(backer).withdrawAsContributor()))
+                    .to.equal(amount * 67n / 100n + deposit(amount) * 67n / 100n);
+            }
 
-            const finalBalance = await testToken.balanceOf(await project.getAddress());
-            console.log("3 backers, 33% ruling - Final balance:", finalBalance.toString());
-            expect(finalBalance).to.equal(0);
+            expect(await held(project)).to.equal(0);
         });
 
-        it("should handle 5 backers with varying amounts and 67% ruling", async function() {
+        it("handles 5 backers with varying amounts and a 67% ruling", async function() {
             const project = await createERC20Project();
 
             const amounts = [
@@ -385,32 +358,23 @@ describe("Comprehensive Arbitration Tests", function () {
             // Give tokens to all backers
             for (let i = 0; i < 5; i++) {
                 await testToken.connect(deployer).transfer(signers[i].address, amounts[i] * 2n);
-                await testToken.connect(signers[i]).approve(await project.getAddress(), amounts[i]);
-                await project.connect(signers[i]).sendFunds(amounts[i]);
+                await P.fund(project, signers[i], amounts[i]);
             }
 
-            // Sign
-            const arbitrationFee = (totalLocked * BigInt(ARBITRATION_FEE_BPS)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
-
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract();
+            await P.sign(project, contractor);
 
             // 67% ruling
-            await disputeAndArbitrate(project, 67);
+            await disputeAndArbitrate(project, 67, signers);
 
             // All withdraw
-            await project.connect(contractor).withdrawAsContractor();
+            expect(await P.gained(project, contractor, () => project.connect(contractor).withdrawAsContractor()))
+                .to.equal(net(totalLocked * 67n / 100n));
             for (let i = 0; i < 5; i++) {
-                await project.connect(signers[i]).withdrawAsContributor();
+                expect(await P.gained(project, signers[i], () => project.connect(signers[i]).withdrawAsContributor()))
+                    .to.equal(amounts[i] * 33n / 100n + deposit(amounts[i]) * 33n / 100n);
             }
 
-            const finalBalance = await testToken.balanceOf(await project.getAddress());
-            console.log("5 backers, 67% ruling - Final balance:", finalBalance.toString());
-            expect(finalBalance).to.equal(0);
+            expect(await held(project)).to.equal(0);
         });
     });
 });

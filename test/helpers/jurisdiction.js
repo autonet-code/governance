@@ -9,7 +9,7 @@ const DAY = 86400;
 const DEFAULTS = {
     economy: {
         params: { arbitrationFeeBps: 250, platformFeeBps: 250, authorFeeBps: 500, coolingOffPeriod: 60,
-            backersQuorumBps: 5100, projectThreshold: 0, appealPeriod: 120 },
+            disputeWindow: 300, projectThreshold: 0, appealPeriod: 120, contestWindow: 300 },
     },
     content_court: {
         params: { caseDeposit: ethers.parseEther("1"), thresholdBps: 5500, reviewWindow: 3 * DAY, revealWindow: DAY,

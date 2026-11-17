@@ -98,7 +98,7 @@ This is by design. A jurisdiction whose members stop participating can't rewrite
 
 # Projects
 
-Projects is the jurisdiction's marketplace for work, and its civil justice. An author posts a project, backers fund it into escrow, a contractor delivers the work, and the backers either release the funds or send the project to an arbiter. The jurisdiction stands above every project: it can veto a project and overrule an arbiter. Projects is the only way to crowdfund within a jurisdiction. From funding to the last payout, the funds move only by the rules of the project's contract, and no intermediary holds them.
+Projects is the jurisdiction's marketplace for work, and its civil justice. An author posts a project, backers fund it into escrow, and a contractor delivers the work. When the contractor declares the work done, each backer decides for their own share: a share nobody disputes is paid, and a disputed share goes to an arbiter if the contractor stands by the work. The jurisdiction stands above every project: it can veto a project and overrule an arbiter. Projects is the only way to crowdfund within a jurisdiction. From funding to the last payout, the funds move only by the rules of the project's contract, and no intermediary holds them.
 
 The description below follows a project from its creation to its close. As in Governance, a user may be a human using the Werule app or an Agent calling the contracts directly.
 
@@ -108,47 +108,60 @@ Projects is an optional module, attached at genesis or later by proposal. Attach
 
 - **Platform fee.** The share of every payout that goes to the treasury, between 1% and 50%. The default is 1%.
 - **Author fee.** The share of the contractor's payouts that goes to the project's author, at most 25%. The default is 1%.
-- **Arbitration fee.** The share of the locked funds that pays the arbiter for a ruling, at most 25%. It is set at installation.
+- **Arbitration fee.** The arbiter's fee, as a share of what is disputed, at most 25%. A backer deposits it to dispute their share, and the contractor matches it to contest. It is set at installation.
 - **Cooling-off period.** How long backers can withdraw before the contractor can sign. The default is one day. It can never be shorter than a minimum fixed at installation.
-- **Backer quorum.** The share of the locked funds whose votes release the payment or open a dispute, between 50% and 99%. The default is 70%.
+- **Dispute window.** How long backers have to dispute their share after the contractor declares the work done. The default is seven days.
+- **Contest window.** How long the contractor then has to contest the disputes. The default is three days.
 - **Project threshold.** The REP an author needs to create a project. The default is zero.
 - **Appeal window.** How long after a ruling the DAO can still overrule it. The default is seven days.
-- **Arbitration timeout.** How long an arbiter has to rule before the backers can take back their locked funds. The default is 30 days.
+- **Arbitration timeout.** How long an arbiter has to rule before the backers who disputed can take back their shares. The default is 30 days.
 - **Immediate release cap.** The largest share of a contribution that a backer can mark for immediate release, at most 50%. The default is 20%.
 
-Every parameter can be changed later by ordinary proposal. A change reaches existing projects as well, except for the cooling-off period and the arbitration fee, which a project fixes when its cooling-off starts and when it is signed.
+Every parameter can be changed later by ordinary proposal. A project copies the fees and the periods when its contractor and arbiter are named, and runs on that copy to its close. A change therefore applies to the projects whose parties are named after it, and never to money already committed under the old value. The immediate release cap is the exception: it applies to each contribution as it is made.
 
 ## Creating and funding a project
 
-An author holding at least the project threshold of REP creates a project, with a name, a description and the hash of its terms, and names a contractor and an arbiter. The author can also name them later, which opens the project to funding first.
+An author holding at least the project threshold of REP creates a project, with a name, a description and the hash of its terms, and names a contractor and an arbiter. The author can also name them later, which opens the project to funding first. When naming them, the author sets the project's maximum duration: how long after signing the contractor has to declare the work done.
 
 Anyone can fund a project. A backer can mark part of each contribution, up to the immediate release cap, for immediate release: it is paid to the contractor at signing, as working capital. The rest is locked in escrow. The split is how a backer prices their trust in the contractor.
 
-Once the contractor and the arbiter are named, the cooling-off period starts. Until the contract is signed, a backer can withdraw everything they contributed, the immediate share included.
+Once the contractor and the arbiter are named, the cooling-off period starts. It is the backers' time to examine the contractor, the arbiter and the terms, the duration among them. Until the contract is signed, a backer can withdraw everything they contributed, the immediate share included. A backer who stays has accepted this contractor and this arbiter.
 
 ## Signing
 
-After the cooling-off period, the contractor signs the contract, and the work starts. Signing fixes the arbitration fee as a share of the locked funds, and the contractor stakes half of it. The immediate shares are paid out at signing and never come back, whatever happens afterwards.
+After the cooling-off period, the contractor signs the contract, and the work starts. The contractor puts nothing down. The immediate shares are paid out at signing and never come back, whatever happens afterwards.
 
 A member who thinks a project should not go ahead proposes a veto. A veto proposal registered on the project during the cooling-off period holds the signing until the proposal is decided (a pending veto), so the jurisdiction always finishes its vote before the contractor can sign. The Werule indexer registers such proposals, and anyone else can register them as well.
 
-## Release
+## Declaring the work done
 
-When the work is delivered, the backers vote to release the locked funds to the contractor. Each backer votes with their locked funds, and immediate shares carry no vote. Once backers holding the backer quorum vote to release, the project closes and the contractor collects the locked funds. The contractor can instead give up the project, which closes it and returns the locked funds to the backers.
+When the work is delivered, the contractor declares it done, which opens the dispute window. During the window each backer decides for their own share, and for no one else's. A backer who is satisfied does nothing. A backer who is not disputes their share, and deposits the arbitration fee for it.
+
+When the window closes, every share that nobody disputed is the contractor's, whatever happens to the disputed ones afterwards. If nothing was disputed, the project closes there.
+
+There is no vote over the escrow, so no amount of money decides for anyone else's. A contractor who funds their own project from many addresses gains nothing by it: those addresses can only stay silent about their own shares.
+
+The contractor can instead give up the project while the work is ongoing, which closes it and returns the locked funds to the backers. A contractor who declares nothing before the project's maximum duration ends is paid nothing, and the backers take their money back.
 
 ## Disputes
 
-If backers holding the quorum vote to dispute, or if the contractor disputes, the project goes to its arbiter. The arbiter rules on a split: a percentage of the locked funds goes to the contractor, and the rest to the backers in proportion to what each of them locked. The arbitration fee pays the arbiter, half from the contractor's stake and half from the locked funds, and only if the arbiter rules.
+The contractor answers the disputes together. To contest them, the contractor matches the backers' deposits within the contest window, and the disputed shares go to the project's arbiter. A contractor who does not contest concedes: the backers who disputed get their shares and their deposits back, and the arbiter is never involved.
+
+The arbiter rules on a split: a percentage of every disputed share goes to the contractor, and the rest goes back to its backer. The arbitration fee is divided the same way, so the side the ruling goes against pays it. If the ruling gives the contractor nothing, the contractor's deposit pays the whole fee and the backers get theirs back. If it gives the contractor everything, the backers' deposits pay it.
 
 A ruling takes effect when the appeal window closes. Within the window, any member can appeal by proposing a different split to the DAO. A registered appeal holds the ruling until the proposal is decided, and if the proposal passes, the DAO's split replaces the arbiter's, even after the window has closed.
 
-An arbiter who has not ruled by the end of the appeal window loses the exclusive right to rule. From then on the DAO can rule in the arbiter's place, and the arbitration fee goes to the treasury. If nobody rules before the arbitration timeout, the project closes and the backers take back their locked funds, with no fee.
+An arbiter who has not ruled by the end of the appeal window loses the exclusive right to rule. From then on the DAO can rule in the arbiter's place, and the arbitration fee goes to the treasury. If nobody rules before the arbitration timeout, the project closes: the backers who disputed take back their shares, and both sides take back their deposits.
 
 The parties choose their arbiter by taking part in the project, and the DAO is their court of appeal. This is the jurisdiction's civil justice.
 
+The contractor is more than an address. The backers chose this contractor, and a contractor who signs and delivers nothing, declares work that was not done, or leaves disputes unanswered loses that standing. The project records each of these outcomes on chain, and the DAO can act on them.
+
 ## The DAO's veto
 
-The DAO can veto any project until it closes. A veto closes the project and returns to the backers what the project still holds, less the platform fee, and a frivolous project therefore still costs its backers something. Before signing, a veto returns the immediate shares as well. After signing, the immediate shares are the contractor's.
+The DAO can veto any project until it closes. A veto closes the project and returns to the backers what the project still holds for them, less the platform fee, and a frivolous project therefore still costs its backers something. Before signing, a veto returns the immediate shares as well. After signing, the immediate shares are the contractor's, and once the dispute window has closed, so are the shares nobody disputed. Deposits go back in full.
+
+A veto proposal registered on the project during the dispute window holds the payout until the proposal is decided, the same way one registered during the cooling-off period holds the signing.
 
 ## What a project earns
 

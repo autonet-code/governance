@@ -62,7 +62,7 @@ async function govern(governor, voters, targets, calldatas, description) {
 }
 
 const ECONOMY = { params: { arbitrationFeeBps: 500, platformFeeBps: 100, authorFeeBps: 100, coolingOffPeriod: 60,
-    backersQuorumBps: 7000, projectThreshold: 0, appealPeriod: 86400 } };
+    disputeWindow: 60, projectThreshold: 0, appealPeriod: 86400, contestWindow: 60 } };
 
 async function main() {
     const [deployer, alice, bob, carol, contractor, arbiter] = await ethers.getSigners();
@@ -91,7 +91,7 @@ async function main() {
     // A project made while the economy is attached stays under the DAO after the detach
     const stdEco = await ethers.getContractAt("Economy", stdEconomy.module);
     const p0 = eventArgs(await wait(stdEco.connect(alice).createProject("P0 before detach", ethers.ZeroAddress, ethers.ZeroAddress,
-        "terms", "https://github.com/e2e/repo", "desc")), "NewProject").contractAddress;
+        "terms", "https://github.com/e2e/repo", "desc", 0)), "NewProject").contractAddress;
     const [detachTargets, , detachCalls] = await processor.uninstallCalls(stdSetup, stdEconomy.id);
     await govern(stdGov.connect(alice), [alice], detachTargets, detachCalls, "E2E: detach the economy");
     manifest.daos.standard = { dao: j.core.governor, token: j.core.token, registryAddress: j.core.registry,
@@ -150,29 +150,47 @@ async function main() {
         const c = withParties ? contractor.address : ethers.ZeroAddress;
         const a = withParties ? arbiter.address : ethers.ZeroAddress;
         const rc = token
-            ? await wait(economy.createERC20Project(name, c, a, "terms", "https://github.com/e2e/repo", "desc", token))
-            : await wait(economy.createProject(name, c, a, "terms", "https://github.com/e2e/repo", "desc"));
+            ? await wait(economy.createERC20Project(name, c, a, "terms", "https://github.com/e2e/repo", "desc", token, DURATION))
+            : await wait(economy.createProject(name, c, a, "terms", "https://github.com/e2e/repo", "desc", DURATION));
         const addr = eventArgs(rc, "NewProject").contractAddress;
         return ethers.getContractAt(token ? "ERC20Project" : "NativeProject", addr);
     };
-    const stakeFor = async (p) => (await p.totalLocked()) * 500n / 10000n / 2n;
+    const DURATION = 30 * 86400; // the contractor's time, from signing, to declare the work done
+    // Sends `amount` with `call` the way the project's currency needs: as value, or approved first
+    const paying = async (p, who, amount, call) => {
+        if (!p.token) return wait(call({ value: amount }));
+        await wait(usdc.connect(who).approve(await p.getAddress(), amount));
+        return wait(call({}));
+    };
+    const pastWindow = async (p) => advance(Number(await p.reviewEnds()) - (await ethers.provider.getBlock("latest")).timestamp + 1);
+    // The contractor declares the work done, `backers` dispute their shares, the contractor contests
+    const toArbitration = async (p, backers) => {
+        await wait(p.connect(contractor).declareDone());
+        for (const b of backers) {
+            const deposit = (await p.contributions(b.address)).locked * 500n / 10000n;
+            await paying(p, b, deposit, (v) => p.connect(b).dispute(v));
+        }
+        await pastWindow(p);
+        await paying(p, contractor, await p.arbitrationFee(), (v) => p.connect(contractor).contest(v));
+    };
 
-    // P1 native: immediate release, released by vote, everyone withdraws, stake reclaimed
+    // P1 native: immediate release, nobody disputes, paid when the dispute window closes, everyone withdraws
     const p1 = await newProject("P1 release", true);
     await wait(p1.connect(bob).sendFundsWithImmediate(2000, { value: E(10) }));
     await coolingOff();
-    await wait(p1.connect(contractor).signContract({ value: await stakeFor(p1) }));
-    await wait(p1.connect(bob).voteToReleasePayment());
+    await wait(p1.connect(contractor).signContract());
+    await wait(p1.connect(contractor).declareDone());
+    await pastWindow(p1);
+    await wait(p1.closeReview());
     await wait(p1.connect(contractor).withdrawAsContractor());
     await wait(p1.connect(bob).withdrawAsContributor());
-    await wait(p1.connect(contractor).reclaimArbitrationStake());
     manifest.projects.p1 = { address: await p1.getAddress(), stage: "closed", backers: [bob.address],
-        events: ["NewProject", "SendFunds", "ContractSigned", "ImmediateFundsReleased", "BackerVoteCast", "ProjectClosed",
-                 "AuthorPaid", "ContractorPaid", "ContributorWithdrawn", "ArbitrationStakeReclaimed"] };
+        events: ["NewProject", "TermsFixed", "SendFunds", "ContractSigned", "ImmediateFundsReleased", "WorkDeclared",
+                 "UndisputedReleased", "ProjectClosed", "AuthorPaid", "ContractorPaid", "ContributorWithdrawn"] };
 
     // P2 ERC20: parties set later, two backers, dispute, arbiter ruling finalized after the appeal window
     const p2 = await newProject("P2 dispute", false, usdcAddr);
-    await wait(p2.setParties(contractor.address, arbiter.address, "terms-v2"));
+    await wait(p2.setParties(contractor.address, arbiter.address, "terms-v2", DURATION));
     for (const [who, amt] of [[bob, 600n], [carol, 400n]]) {
         await wait(usdc.transfer(who.address, amt * 10n ** 6n));
         await wait(usdc.connect(who).approve(await p2.getAddress(), amt * 10n ** 6n));
@@ -180,10 +198,9 @@ async function main() {
     }
     await coolingOff();
     await wait(usdc.transfer(contractor.address, 10n ** 9n));
-    await wait(usdc.connect(contractor).approve(await p2.getAddress(), await stakeFor(p2)));
+    for (const who of [bob, carol]) await wait(usdc.transfer(who.address, 10n ** 9n)); // for their deposits
     await wait(p2.connect(contractor).signContract());
-    await wait(p2.connect(bob).voteToDispute());
-    await wait(p2.connect(carol).voteToDispute()); // 70% quorum
+    await toArbitration(p2, [bob, carol]);
     await wait(p2.connect(arbiter).arbitrate(60, "ruling-p2"));
     await advance(Number(await p2.appealEnds()) - (await ethers.provider.getBlock("latest")).timestamp + 1);
     await wait(p2.finalizeArbitration());
@@ -191,15 +208,16 @@ async function main() {
     await wait(p2.connect(bob).withdrawAsContributor());
     manifest.projects.p2 = { address: await p2.getAddress(), stage: "closed", backers: [bob.address, carol.address],
         disputeResolution: 60,
-        events: ["NewProject", "SetParties", "SendFunds", "ContractSigned", "BackerVoteCast", "ProjectDisputed",
-                 "ArbitrationDecision", "ArbitrationFinalized", "ProjectClosed", "ContractorPaid", "AuthorPaid", "ContributorWithdrawn"] };
+        events: ["NewProject", "SetParties", "TermsFixed", "SendFunds", "ContractSigned", "WorkDeclared", "ShareDisputed",
+                 "UndisputedReleased", "DisputeContested", "ProjectDisputed", "ArbitrationDecision", "ArbitrationFinalized",
+                 "ProjectClosed", "ContractorPaid", "AuthorPaid", "ContributorWithdrawn"] };
 
-    // P3 native: contractor disputes, arbiter rules, the DAO appeals by proposal and overrules
+    // P3 native: the backer disputes, the contractor contests, the arbiter rules, the DAO appeals by proposal and overrules
     const p3 = await newProject("P3 appeal", true);
     await wait(p3.connect(bob).sendFunds({ value: E(5) }));
     await coolingOff();
-    await wait(p3.connect(contractor).signContract({ value: await stakeFor(p3) }));
-    await wait(p3.connect(contractor).disputeAsContractor());
+    await wait(p3.connect(contractor).signContract());
+    await toArbitration(p3, [bob]);
     await wait(p3.connect(arbiter).arbitrate(80, "ruling-p3"));
     const overrule = p3.interface.encodeFunctionData("daoOverrule", [30, "dao-ruling-p3"]);
     const desc = "E2E: overrule P3";
@@ -216,17 +234,17 @@ async function main() {
     await wait(ecoGov.execute([await p3.getAddress()], [0], [overrule], ethers.id(desc)));
     manifest.projects.p3 = { address: await p3.getAddress(), stage: "closed", backers: [bob.address], disputeResolution: 30,
         appealProposalId: appealId.toString(), appealProposals: [appealId.toString()],
-        events: ["NewProject", "SendFunds", "ContractSigned", "ProjectDisputed", "ArbitrationDecision",
-                 "ProposalCreated", "DaoOverruled", "ProjectClosed"] };
+        events: ["NewProject", "TermsFixed", "SendFunds", "ContractSigned", "WorkDeclared", "ShareDisputed", "UndisputedReleased",
+                 "DisputeContested", "ProjectDisputed", "ArbitrationDecision", "ProposalCreated", "DaoOverruled", "ProjectClosed"] };
 
     // P4 native: contractor reimburses
     const p4 = await newProject("P4 reimburse", true);
     await wait(p4.connect(carol).sendFunds({ value: E(2) }));
     await coolingOff();
-    await wait(p4.connect(contractor).signContract({ value: await stakeFor(p4) }));
+    await wait(p4.connect(contractor).signContract());
     await wait(p4.connect(contractor).reimburse());
     manifest.projects.p4 = { address: await p4.getAddress(), stage: "closed", backers: [carol.address],
-        events: ["NewProject", "SendFunds", "ContractSigned", "ProjectClosed"] };
+        events: ["NewProject", "TermsFixed", "SendFunds", "ContractSigned", "ProjectClosed"] };
 
     // P5 native: vetoed by the DAO while pending
     const p5 = await newProject("P5 veto", true);
@@ -235,7 +253,7 @@ async function main() {
         [p5.interface.encodeFunctionData("daoVeto")], "E2E: veto P5");
     manifest.projects.p5 = { address: await p5.getAddress(), stage: "closed", backers: [carol.address],
         vetoProposals: [vetoId.toString()], vetoProposalId: vetoId.toString(),
-        events: ["NewProject", "SendFunds", "VetoedByDao"] };
+        events: ["NewProject", "TermsFixed", "SendFunds", "VetoedByDao"] };
 
     // P6 native: an appeal made the way werule makes it (type "appeal") that the DAO votes down;
     // the indexer unlinks it so the app offers Appeal again
@@ -243,8 +261,8 @@ async function main() {
     const p6Addr = await p6.getAddress();
     await wait(p6.connect(bob).sendFunds({ value: E(1) }));
     await coolingOff();
-    await wait(p6.connect(contractor).signContract({ value: await stakeFor(p6) }));
-    await wait(p6.connect(contractor).disputeAsContractor());
+    await wait(p6.connect(contractor).signContract());
+    await toArbitration(p6, [bob]);
     await wait(p6.connect(arbiter).arbitrate(70, "ruling-p6"));
     const overrule6 = p6.interface.encodeFunctionData("daoOverrule", [10, "dao-ruling-p6"]);
     const desc6 = "Appeal: P6 failed appeal0|||0appeal0|||0Overrule P6 to 10%0|||0https://github.com/e2e/repo";
@@ -259,7 +277,8 @@ async function main() {
     console.log("indexer cleared the defeated P6 appeal");
     manifest.projects.p6 = { address: p6Addr, stage: "appealable", backers: [bob.address],
         appealProposalId: null, appealProposals: [failedAppeal.toString()],
-        events: ["NewProject", "SendFunds", "ContractSigned", "ProjectDisputed", "ArbitrationDecision", "ProposalCreated"] };
+        events: ["NewProject", "TermsFixed", "SendFunds", "ContractSigned", "WorkDeclared", "ShareDisputed", "UndisputedReleased",
+                 "DisputeContested", "ProjectDisputed", "ArbitrationDecision", "ProposalCreated"] };
 
     // P7 native: a veto made the way werule makes it (type "veto") that the DAO votes down; the
     // indexer links it on the project while it runs, then unlinks it so a new veto can be proposed

@@ -68,7 +68,8 @@ async function main() {
   console.log("  authorFeeBps:", config.authorFeeBps.toString());
   console.log("  maxImmediateBps:", config.maxImmediateBps.toString());
   console.log("  coolingOffPeriod:", config.coolingOffPeriod.toString());
-  console.log("  backersVoteQuorumBps:", config.backersVoteQuorumBps.toString());
+  console.log("  disputeWindow:", config.disputeWindow.toString());
+  console.log("  contestWindow:", config.contestWindow.toString());
 
   // Create a test project
   console.log("\nCreating test project...");
@@ -78,7 +79,8 @@ async function main() {
     arbiter.address,
     "terms-hash-123",
     "https://github.com/test/repo",
-    "A test project for local development"
+    "A test project for local development",
+    30 * 24 * 60 * 60 // the contractor has 30 days from signing to declare the work done
   );
   const receipt = await createTx.wait();
 

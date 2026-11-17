@@ -45,8 +45,9 @@ describe("EconomyRepClaim", function () {
         await economy.connect(deployer).setDaoAddresses(timelock.address, await registry.getAddress(), deployer.address, await repToken.getAddress());
         
         const economyAddr = await economy.getAddress();
-        // Create project without arbitration fee parameter (it's now percentage-based)
-        const tx = await economy.connect(author).createERC20Project("Mock Project", contractor.address, deployer.address, "t", "r", "d", await testToken.getAddress());
+        // Naming the contractor and the arbiter needs a duration; this project only stands in as a
+        // registered caller of the Economy's ledger and is never signed
+        const tx = await economy.connect(author).createERC20Project("Mock Project", contractor.address, deployer.address, "t", "r", "d", await testToken.getAddress(), 30 * 86400);
         const receipt = await tx.wait();
         const mockProjectAddress = receipt.logs.find(log => log.eventName === 'NewProject').args.contractAddress;
         

@@ -1,8 +1,10 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
-const { passCoolingOff } = require("../helpers/coolingOff");
-const { deployClone } = require("../helpers/clones");
+const P = require("../helpers/projects");
+const { Stage } = P;
+
+const E = (n) => ethers.parseEther(String(n));
 
 /**
  * Contribution Pattern Tests
@@ -12,602 +14,359 @@ const { deployClone } = require("../helpers/clones");
  * - Multiple contributions with different immediate percentages
  * - Add -> withdraw -> add -> add with immediate
  * - Multiple backers with interleaved operations
+ *
+ * A pattern is followed to the end of the project: every backer disputes their locked share, the
+ * contractor contests and one ruling divides the shares and the arbiter fee. What each party receives
+ * is computed here from what the pattern left locked, so a total that a withdrawal left wrong shows
+ * up as a wrong payment or as money stuck in the project.
  */
 describe("Contribution Pattern Tests", function () {
-    let economy, nativeProjectImpl, erc20ProjectImpl, testToken, mockRepToken, mockGovernor;
-    let deployer, timelock, registry, author, contractor, arbiter, backer1, backer2, backer3;
+    let f, economy, token, timelock, author, contractor, arbiter, backer1, backer2, backer3;
 
-    const ARBITRATION_FEE_BPS = 100;
-    const PLATFORM_FEE_BPS = 250;
-    const AUTHOR_FEE_BPS = 500;
-    const PROJECT_THRESHOLD = ethers.parseEther("1000");
+    const ARBITRATION_FEE_BPS = 100n;
+    const PLATFORM_FEE_BPS = 250n;
+    const AUTHOR_FEE_BPS = 500n;
+    const PROJECT_THRESHOLD = E(1000);
 
-    async function createERC20Project() {
-        const tx = await economy.connect(author).createERC20Project(
-            "Test Project", contractor.address, arbiter.address, "terms", "repo", "desc",
-            await testToken.getAddress()
-        );
-        const receipt = await tx.wait();
-        const projectAddress = receipt.logs.find(log => log.eventName === 'NewProject').args.contractAddress;
-        return ethers.getContractAt("ERC20Project", projectAddress);
-    }
+    const platformFee = (x) => x * PLATFORM_FEE_BPS / 10000n;
+    const authorFee = (x) => (x - platformFee(x)) * AUTHOR_FEE_BPS / 10000n;
+    // What the contractor receives of a payout of x
+    const net = (x) => x - platformFee(x) - authorFee(x);
+    // What a backer puts down to dispute a locked share
+    const deposit = (locked) => locked * ARBITRATION_FEE_BPS / 10000n;
+    const immediateOf = (amount, bps) => amount * bps / 10000n;
+    const sum = (xs) => xs.reduce((a, b) => a + b, 0n);
 
     beforeEach(async function () {
-        [deployer, timelock, registry, author, contractor, arbiter, backer1, backer2, backer3] = await ethers.getSigners();
-
-        const NativeProjectImpl = await ethers.getContractFactory("NativeProject");
-        nativeProjectImpl = await NativeProjectImpl.deploy();
-        const ERC20ProjectImpl = await ethers.getContractFactory("ERC20Project");
-        erc20ProjectImpl = await ERC20ProjectImpl.deploy();
-        economy = await deployClone("Economy", ARBITRATION_FEE_BPS);
-        const TestToken = await ethers.getContractFactory("TestToken");
-        testToken = await TestToken.deploy();
-        const MockRepToken = await ethers.getContractFactory("MockRepToken");
-        mockRepToken = await MockRepToken.deploy();
-        const MockGovernor = await ethers.getContractFactory("MockGovernor");
-        mockGovernor = await MockGovernor.deploy();
-
-        await economy.connect(deployer).setImplementations(
-            await nativeProjectImpl.getAddress(),
-            await erc20ProjectImpl.getAddress()
-        );
-        await economy.connect(deployer).setDaoAddresses(
-            timelock.address, registry.address, await mockGovernor.getAddress(), await mockRepToken.getAddress()
-        );
+        f = await P.economyFixture({
+            arbitrationFeeBps: Number(ARBITRATION_FEE_BPS),
+            platformFeeBps: Number(PLATFORM_FEE_BPS),
+            authorFeeBps: Number(AUTHOR_FEE_BPS),
+        });
+        ({ economy, token, timelock } = f);
+        [, , , , author, contractor, arbiter, backer1, backer2, backer3] = await ethers.getSigners();
 
         await economy.connect(timelock).setProjectThreshold(PROJECT_THRESHOLD);
-        await economy.connect(timelock).setPlatformFee(PLATFORM_FEE_BPS);
-        await economy.connect(timelock).setAuthorFee(AUTHOR_FEE_BPS);
+        await f.rep.mint(author.address, PROJECT_THRESHOLD);
 
-        await mockRepToken.mint(author.address, PROJECT_THRESHOLD);
-
-        await testToken.connect(deployer).transfer(backer1.address, ethers.parseEther("100000"));
-        await testToken.connect(deployer).transfer(backer2.address, ethers.parseEther("100000"));
-        await testToken.connect(deployer).transfer(backer3.address, ethers.parseEther("100000"));
-        await testToken.connect(deployer).transfer(contractor.address, ethers.parseEther("100000"));
+        for (const s of [backer1, backer2, backer3, contractor]) await token.transfer(s.address, E(100000));
     });
 
-    describe("Add -> Withdraw -> Add Again Patterns", function() {
+    const create = () => P.createProject(economy, { author, contractor, arbiter, token, name: "Test Project" });
+    const held = async (project) => token.balanceOf(await project.getAddress());
 
-        it("should handle add -> withdraw -> add again (before signing)", async function() {
-            const project = await createERC20Project();
+    // The entry point without an immediate portion: everything is locked
+    async function add(project, backer, amount) {
+        await token.connect(backer).approve(await project.getAddress(), amount);
+        return project.connect(backer).sendFunds(amount);
+    }
 
-            const amount1 = ethers.parseEther("500");
-            const amount2 = ethers.parseEther("700");
+    // What the backer receives from their withdrawal
+    const withdraw = (project, backer) => P.gained(project, backer, () => project.connect(backer).withdrawAsContributor());
 
-            // Step 1: Add funds
-            await testToken.connect(backer1).approve(await project.getAddress(), amount1);
-            await project.connect(backer1).sendFunds(amount1);
-            expect(await project.totalLocked()).to.equal(amount1);
+    // The contractor signs without putting anything down and is paid the immediate portions, less the fees
+    async function signFor(project, immediate) {
+        expect(await P.gained(project, contractor, () => P.sign(project, contractor))).to.equal(net(immediate));
+        expect(await project.stage()).to.equal(Stage.Ongoing);
+    }
 
-            // Step 2: Withdraw completely
-            await project.connect(backer1).withdrawAsContributor();
-            expect(await project.totalLocked()).to.equal(0);
-            expect(await testToken.balanceOf(await project.getAddress())).to.equal(0);
+    // Every backer disputes, the contractor contests and the arbiter's ruling stands. `shares` is what
+    // each backer has locked, as [backer, locked]; every payment is checked against it.
+    async function settleByRuling(project, shares, percent) {
+        const disputed = sum(shares.map(([, locked]) => locked));
+        const fee = sum(shares.map(([, locked]) => deposit(locked)));
 
-            // Step 3: Add again
-            await testToken.connect(backer1).approve(await project.getAddress(), amount2);
-            await project.connect(backer1).sendFunds(amount2);
-            expect(await project.totalLocked()).to.equal(amount2);
+        await project.connect(contractor).declareDone();
+        for (const [backer, locked] of shares) {
+            expect(await P.gained(project, backer, () => P.dispute(project, backer))).to.equal(-deposit(locked));
+        }
+        expect(await project.totalDisputed()).to.equal(disputed);
+        expect(await project.arbitrationFee()).to.equal(fee);
 
-            // Withdraw again
-            await project.connect(backer1).withdrawAsContributor();
-            expect(await testToken.balanceOf(await project.getAddress())).to.equal(0);
+        await P.passReview(project);
+        expect(await P.gained(project, contractor, () => P.contest(project, contractor))).to.equal(-fee);
+        expect(await project.stage()).to.equal(Stage.Dispute);
+
+        await project.connect(arbiter).arbitrate(percent, "ruling");
+        await time.increaseTo((await project.appealEnds()) + 1n);
+        const contractorBefore = await token.balanceOf(contractor.address);
+        expect(await P.gained(project, arbiter, () => project.connect(arbiter).finalizeArbitration()))
+            .to.equal(fee - platformFee(fee));
+        // The side that loses pays the arbiter: the contractor's deposit comes back in the proportion
+        // the ruling gave them, pushed when the ruling becomes final
+        expect((await token.balanceOf(contractor.address)) - contractorBefore).to.equal(fee * percent / 100n);
+        expect(await project.stage()).to.equal(Stage.Closed);
+
+        const toContractor = disputed * percent / 100n;
+        if (toContractor === 0n) {
+            await expect(project.connect(contractor).withdrawAsContractor()).to.be.revertedWith("Nothing to withdraw");
+        } else {
+            expect(await P.gained(project, contractor, () => project.connect(contractor).withdrawAsContractor()))
+                .to.equal(net(toContractor));
+        }
+        for (const [backer, locked] of shares) {
+            expect(await withdraw(project, backer))
+                .to.equal(locked * (100n - percent) / 100n + deposit(locked) * (100n - percent) / 100n);
+        }
+    }
+
+    describe("Add -> Withdraw -> Add Again Patterns", function () {
+
+        it("a backer who adds, withdraws and adds again holds only the last contribution", async function () {
+            const project = await create();
+
+            await add(project, backer1, E(500));
+            expect(await project.totalLocked()).to.equal(E(500));
+
+            expect(await withdraw(project, backer1)).to.equal(E(500));
+            expect(await project.totalLocked()).to.equal(0n);
+            expect(await held(project)).to.equal(0n);
+
+            await add(project, backer1, E(700));
+            expect(await project.totalLocked()).to.equal(E(700));
+            expect(await project.projectValue()).to.equal(E(700));
+
+            expect(await withdraw(project, backer1)).to.equal(E(700));
+            expect(await held(project)).to.equal(0n);
         });
 
-        it("should handle add -> withdraw -> add again -> add with immediate (before signing)", async function() {
-            const project = await createERC20Project();
+        it("a withdrawal before signing returns the immediate portion too", async function () {
+            const project = await create();
 
-            const amount1 = ethers.parseEther("500");
-            const amount2 = ethers.parseEther("700");
-            const amount3 = ethers.parseEther("300");
-            const immediateBps3 = 1500n; // 15%
+            await add(project, backer1, E(500));
+            expect(await withdraw(project, backer1)).to.equal(E(500));
 
-            // Step 1: Add funds
-            await testToken.connect(backer1).approve(await project.getAddress(), amount1);
-            await project.connect(backer1).sendFunds(amount1);
+            await add(project, backer1, E(700));
+            await P.fund(project, backer1, E(300), 1500);
 
-            // Step 2: Withdraw completely
-            await project.connect(backer1).withdrawAsContributor();
+            const immediate = immediateOf(E(300), 1500n); // 45
+            expect(await project.totalImmediate()).to.equal(immediate);
+            expect(await project.totalLocked()).to.equal(E(700) + E(300) - immediate);
 
-            // Step 3: Add again (0% immediate)
-            await testToken.connect(backer1).approve(await project.getAddress(), amount2);
-            await project.connect(backer1).sendFunds(amount2);
-
-            // Step 4: Add on top with immediate release
-            await testToken.connect(backer1).approve(await project.getAddress(), amount3);
-            await project.connect(backer1).sendFundsWithImmediate(amount3, immediateBps3);
-
-            const expectedImmediate = (amount3 * immediateBps3) / 10000n;
-            const expectedLocked = amount2 + amount3 - expectedImmediate;
-
-            expect(await project.totalLocked()).to.equal(expectedLocked);
-            expect(await project.totalImmediate()).to.equal(expectedImmediate);
-
-            // Withdraw - before signing, backer gets FULL contribution back (not just locked)
-            const backerBalanceBefore = await testToken.balanceOf(backer1.address);
-            await project.connect(backer1).withdrawAsContributor();
-            const backerBalanceAfter = await testToken.balanceOf(backer1.address);
-
-            // Before signing: backer gets full contribution back (amount2 + amount3)
-            expect(backerBalanceAfter - backerBalanceBefore).to.equal(amount2 + amount3);
-
-            // Contract should be empty
-            expect(await testToken.balanceOf(await project.getAddress())).to.equal(0);
+            // Nothing was released yet: the whole of both contributions comes back, not just the locked part
+            expect(await withdraw(project, backer1)).to.equal(E(700) + E(300));
+            expect(await project.totalImmediate()).to.equal(0n);
+            expect(await project.totalLocked()).to.equal(0n);
+            expect(await held(project)).to.equal(0n);
         });
 
-        it("should handle add -> withdraw -> add -> add with immediate through FULL lifecycle (arbitration)", async function() {
-            const project = await createERC20Project();
+        // After add 500, withdraw, add 700, add 300 with 15% immediate: 45 immediate, 955 locked
+        for (const percent of [50n, 0n, 100n]) {
+            it(`a contribution rebuilt after a withdrawal is divided by a ${percent}% ruling on what is locked now`, async function () {
+                const project = await create();
 
-            const amount1 = ethers.parseEther("500");
-            const amount2 = ethers.parseEther("700");
-            const amount3 = ethers.parseEther("300");
-            const immediateBps3 = 1500n; // 15%
+                await add(project, backer1, E(500));
+                expect(await withdraw(project, backer1)).to.equal(E(500));
+                await add(project, backer1, E(700));
+                await P.fund(project, backer1, E(300), 1500);
 
-            // Add -> withdraw -> add -> add with immediate
-            await testToken.connect(backer1).approve(await project.getAddress(), amount1);
-            await project.connect(backer1).sendFunds(amount1);
-            await project.connect(backer1).withdrawAsContributor();
+                const immediate = immediateOf(E(300), 1500n);
+                const locked = E(700) + E(300) - immediate;
+                expect(await project.totalImmediate()).to.equal(immediate);
+                expect(await project.totalLocked()).to.equal(locked);
 
-            await testToken.connect(backer1).approve(await project.getAddress(), amount2 + amount3);
-            await project.connect(backer1).sendFunds(amount2);
-            await project.connect(backer1).sendFundsWithImmediate(amount3, immediateBps3);
+                await signFor(project, immediate);
+                await settleByRuling(project, [[backer1, locked]], percent);
 
-            const expectedImmediate = (amount3 * immediateBps3) / 10000n;
-            const expectedLocked = amount2 + amount3 - expectedImmediate;
-
-            // Sign contract
-            const arbitrationFee = (expectedLocked * BigInt(100)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
-
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract();
-
-            // Dispute and arbitrate at 50%
-            await project.connect(contractor).disputeAsContractor();
-            await project.connect(arbiter).arbitrate(50, "ruling");
-
-            const appealPeriod = await economy.appealPeriod();
-            await time.increase(appealPeriod + 1n);
-            await project.finalizeArbitration();
-
-            // Both parties withdraw
-            await project.connect(contractor).withdrawAsContractor();
-            await project.connect(backer1).withdrawAsContributor();
-
-            // Zero balance invariant
-            const finalBalance = await testToken.balanceOf(await project.getAddress());
-            console.log("Add->withdraw->add->add with immediate (50% ruling) - Final balance:", finalBalance.toString());
-            expect(finalBalance).to.equal(0);
-        });
-
-        it("should handle add -> withdraw -> add -> add with immediate through FULL lifecycle (0% ruling)", async function() {
-            const project = await createERC20Project();
-
-            await testToken.connect(backer1).approve(await project.getAddress(), ethers.parseEther("2000"));
-            await project.connect(backer1).sendFunds(ethers.parseEther("500"));
-            await project.connect(backer1).withdrawAsContributor();
-
-            await project.connect(backer1).sendFunds(ethers.parseEther("700"));
-            await project.connect(backer1).sendFundsWithImmediate(ethers.parseEther("300"), 1500n);
-
-            const totalLocked = await project.totalLocked();
-            const arbitrationFee = (totalLocked * BigInt(100)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
-
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract();
-
-            await project.connect(contractor).disputeAsContractor();
-            await project.connect(arbiter).arbitrate(0, "ruling"); // 0% to contractor
-
-            const appealPeriod = await economy.appealPeriod();
-            await time.increase(appealPeriod + 1n);
-            await project.finalizeArbitration();
-
-            // Contractor should have nothing
-            await expect(
-                project.connect(contractor).withdrawAsContractor()
-            ).to.be.revertedWith("Nothing to withdraw");
-
-            await project.connect(backer1).withdrawAsContributor();
-
-            const finalBalance = await testToken.balanceOf(await project.getAddress());
-            console.log("Add->withdraw->add->add with immediate (0% ruling) - Final balance:", finalBalance.toString());
-            expect(finalBalance).to.equal(0);
-        });
-
-        it("should handle add -> withdraw -> add -> add with immediate through FULL lifecycle (100% ruling)", async function() {
-            const project = await createERC20Project();
-
-            await testToken.connect(backer1).approve(await project.getAddress(), ethers.parseEther("2000"));
-            await project.connect(backer1).sendFunds(ethers.parseEther("500"));
-            await project.connect(backer1).withdrawAsContributor();
-
-            await project.connect(backer1).sendFunds(ethers.parseEther("700"));
-            await project.connect(backer1).sendFundsWithImmediate(ethers.parseEther("300"), 1500n);
-
-            const totalLocked = await project.totalLocked();
-            const arbitrationFee = (totalLocked * BigInt(100)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
-
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract();
-
-            await project.connect(contractor).disputeAsContractor();
-            await project.connect(arbiter).arbitrate(100, "ruling"); // 100% to contractor
-
-            const appealPeriod = await economy.appealPeriod();
-            await time.increase(appealPeriod + 1n);
-            await project.finalizeArbitration();
-
-            await project.connect(contractor).withdrawAsContractor();
-            await project.connect(backer1).withdrawAsContributor();
-
-            const finalBalance = await testToken.balanceOf(await project.getAddress());
-            console.log("Add->withdraw->add->add with immediate (100% ruling) - Final balance:", finalBalance.toString());
-            expect(finalBalance).to.equal(0);
-        });
+                expect(await held(project)).to.equal(0n);
+            });
+        }
     });
 
-    describe("Multiple Backers with Complex Patterns", function() {
+    describe("Multiple Backers with Complex Patterns", function () {
 
-        it("should handle multiple backers with add/withdraw/add patterns through arbitration", async function() {
-            const project = await createERC20Project();
+        it("three backers with different add and withdraw patterns are each paid on their own locked share by a 67% ruling", async function () {
+            const project = await create();
 
             // Backer1: add 1000, withdraw, add 500
-            await testToken.connect(backer1).approve(await project.getAddress(), ethers.parseEther("1500"));
-            await project.connect(backer1).sendFunds(ethers.parseEther("1000"));
-            await project.connect(backer1).withdrawAsContributor();
-            await project.connect(backer1).sendFunds(ethers.parseEther("500"));
+            await add(project, backer1, E(1000));
+            expect(await withdraw(project, backer1)).to.equal(E(1000));
+            await add(project, backer1, E(500));
 
-            // Backer2: add 300 with 20% immediate, add 200 with 0%
-            await testToken.connect(backer2).approve(await project.getAddress(), ethers.parseEther("500"));
-            await project.connect(backer2).sendFundsWithImmediate(ethers.parseEther("300"), 2000n);
-            await project.connect(backer2).sendFunds(ethers.parseEther("200"));
+            // Backer2: add 300 with 20% immediate, add 200 with none
+            await P.fund(project, backer2, E(300), 2000);
+            await add(project, backer2, E(200));
 
             // Backer3: add 400, withdraw, add 600 with 10% immediate
-            await testToken.connect(backer3).approve(await project.getAddress(), ethers.parseEther("1000"));
-            await project.connect(backer3).sendFunds(ethers.parseEther("400"));
-            await project.connect(backer3).withdrawAsContributor();
-            await project.connect(backer3).sendFundsWithImmediate(ethers.parseEther("600"), 1000n);
+            await add(project, backer3, E(400));
+            expect(await withdraw(project, backer3)).to.equal(E(400));
+            await P.fund(project, backer3, E(600), 1000);
 
-            // Calculate expected locked amounts
-            // Backer1: 500 locked
-            // Backer2: 300 - 60 (20%) + 200 = 440 locked
-            // Backer3: 600 - 60 (10%) = 540 locked
-            const totalLocked = await project.totalLocked();
-            expect(totalLocked).to.equal(ethers.parseEther("1480"));
-
-            // Sign
-            const arbitrationFee = (totalLocked * BigInt(100)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
-
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract();
-
-            // 67% ruling
-            await project.connect(contractor).disputeAsContractor();
-            await project.connect(arbiter).arbitrate(67, "ruling");
-
-            const appealPeriod = await economy.appealPeriod();
-            await time.increase(appealPeriod + 1n);
-            await project.finalizeArbitration();
-
-            // All withdraw
-            await project.connect(contractor).withdrawAsContractor();
-            await project.connect(backer1).withdrawAsContributor();
-            await project.connect(backer2).withdrawAsContributor();
-            await project.connect(backer3).withdrawAsContributor();
-
-            const finalBalance = await testToken.balanceOf(await project.getAddress());
-            console.log("Complex multi-backer patterns (67% ruling) - Final balance:", finalBalance.toString());
-            expect(finalBalance).to.equal(0);
-        });
-
-        it("should handle interleaved operations between backers through 33% ruling", async function() {
-            const project = await createERC20Project();
-
-            // Backer1 adds
-            await testToken.connect(backer1).approve(await project.getAddress(), ethers.parseEther("1000"));
-            await project.connect(backer1).sendFunds(ethers.parseEther("1000"));
-
-            // Backer2 adds
-            await testToken.connect(backer2).approve(await project.getAddress(), ethers.parseEther("500"));
-            await project.connect(backer2).sendFunds(ethers.parseEther("500"));
-
-            // Backer1 withdraws
-            await project.connect(backer1).withdrawAsContributor();
-
-            // Backer1 re-adds with immediate
-            await testToken.connect(backer1).approve(await project.getAddress(), ethers.parseEther("800"));
-            await project.connect(backer1).sendFundsWithImmediate(ethers.parseEther("800"), 2000n);
-
-            // Backer3 adds
-            await testToken.connect(backer3).approve(await project.getAddress(), ethers.parseEther("300"));
-            await project.connect(backer3).sendFundsWithImmediate(ethers.parseEther("300"), 1000n);
-
-            // Expected: Backer1 has 640 locked, Backer2 has 500 locked, Backer3 has 270 locked
-            const totalLocked = await project.totalLocked();
-            expect(totalLocked).to.equal(ethers.parseEther("1410"));
-
-            // Sign and arbitrate
-            const arbitrationFee = (totalLocked * BigInt(100)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
-
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract();
-
-            await project.connect(contractor).disputeAsContractor();
-            await project.connect(arbiter).arbitrate(33, "ruling");
-
-            const appealPeriod = await economy.appealPeriod();
-            await time.increase(appealPeriod + 1n);
-            await project.finalizeArbitration();
-
-            await project.connect(contractor).withdrawAsContractor();
-            await project.connect(backer1).withdrawAsContributor();
-            await project.connect(backer2).withdrawAsContributor();
-            await project.connect(backer3).withdrawAsContributor();
-
-            const finalBalance = await testToken.balanceOf(await project.getAddress());
-            console.log("Interleaved operations (33% ruling) - Final balance:", finalBalance.toString());
-            expect(finalBalance).to.equal(0);
-        });
-
-        it("should handle backer withdrawing after others have added", async function() {
-            const project = await createERC20Project();
-
-            // All three backers add
-            await testToken.connect(backer1).approve(await project.getAddress(), ethers.parseEther("500"));
-            await testToken.connect(backer2).approve(await project.getAddress(), ethers.parseEther("500"));
-            await testToken.connect(backer3).approve(await project.getAddress(), ethers.parseEther("500"));
-
-            await project.connect(backer1).sendFunds(ethers.parseEther("500"));
-            await project.connect(backer2).sendFundsWithImmediate(ethers.parseEther("500"), 1000n);
-            await project.connect(backer3).sendFunds(ethers.parseEther("500"));
-
-            // Backer2 withdraws (they had immediate)
-            await project.connect(backer2).withdrawAsContributor();
-
-            // Backer2 re-adds with different immediate
-            await testToken.connect(backer2).approve(await project.getAddress(), ethers.parseEther("400"));
-            await project.connect(backer2).sendFundsWithImmediate(ethers.parseEther("400"), 2000n);
-
-            // Expected: B1=500, B2=320 (400-80), B3=500
-            expect(await project.totalLocked()).to.equal(ethers.parseEther("1320"));
-
-            // Sign and arbitrate
-            const totalLocked = await project.totalLocked();
-            const arbitrationFee = (totalLocked * BigInt(100)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
-
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract();
-
-            await project.connect(contractor).disputeAsContractor();
-            await project.connect(arbiter).arbitrate(75, "ruling");
-
-            const appealPeriod = await economy.appealPeriod();
-            await time.increase(appealPeriod + 1n);
-            await project.finalizeArbitration();
-
-            await project.connect(contractor).withdrawAsContractor();
-            await project.connect(backer1).withdrawAsContributor();
-            await project.connect(backer2).withdrawAsContributor();
-            await project.connect(backer3).withdrawAsContributor();
-
-            const finalBalance = await testToken.balanceOf(await project.getAddress());
-            console.log("Backer withdraw after others added (75% ruling) - Final balance:", finalBalance.toString());
-            expect(finalBalance).to.equal(0);
-        });
-    });
-
-    describe("Multiple Add/Withdraw Cycles", function() {
-
-        it("should handle multiple add/withdraw cycles for same backer", async function() {
-            const project = await createERC20Project();
-
-            // Cycle 1
-            await testToken.connect(backer1).approve(await project.getAddress(), ethers.parseEther("100"));
-            await project.connect(backer1).sendFunds(ethers.parseEther("100"));
-            await project.connect(backer1).withdrawAsContributor();
-
-            // Cycle 2
-            await testToken.connect(backer1).approve(await project.getAddress(), ethers.parseEther("200"));
-            await project.connect(backer1).sendFunds(ethers.parseEther("200"));
-            await project.connect(backer1).withdrawAsContributor();
-
-            // Cycle 3
-            await testToken.connect(backer1).approve(await project.getAddress(), ethers.parseEther("300"));
-            await project.connect(backer1).sendFundsWithImmediate(ethers.parseEther("300"), 1000n);
-            await project.connect(backer1).withdrawAsContributor();
-
-            // Cycle 4 - final contribution that stays
-            await testToken.connect(backer1).approve(await project.getAddress(), ethers.parseEther("1000"));
-            await project.connect(backer1).sendFundsWithImmediate(ethers.parseEther("1000"), 2000n);
-
-            const totalLocked = await project.totalLocked();
-            expect(totalLocked).to.equal(ethers.parseEther("800")); // 1000 - 200
-
-            // Complete the project
-            const arbitrationFee = (totalLocked * BigInt(100)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
-
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract();
-
-            await project.connect(contractor).disputeAsContractor();
-            await project.connect(arbiter).arbitrate(50, "ruling");
-
-            const appealPeriod = await economy.appealPeriod();
-            await time.increase(appealPeriod + 1n);
-            await project.finalizeArbitration();
-
-            await project.connect(contractor).withdrawAsContractor();
-            await project.connect(backer1).withdrawAsContributor();
-
-            const finalBalance = await testToken.balanceOf(await project.getAddress());
-            console.log("Multiple add/withdraw cycles (50% ruling) - Final balance:", finalBalance.toString());
-            expect(finalBalance).to.equal(0);
-        });
-
-        it("should handle 5 add/withdraw cycles with varying immediates then arbitration", async function() {
-            const project = await createERC20Project();
-
-            // 5 cycles with varying amounts and immediates
-            const cycles = [
-                { amount: ethers.parseEther("100"), immediate: 0n },
-                { amount: ethers.parseEther("200"), immediate: 500n },
-                { amount: ethers.parseEther("150"), immediate: 1000n },
-                { amount: ethers.parseEther("300"), immediate: 1500n },
-                { amount: ethers.parseEther("250"), immediate: 2000n },
+            const immediate = immediateOf(E(300), 2000n) + immediateOf(E(600), 1000n); // 60 + 60
+            const shares = [
+                [backer1, E(500)],
+                [backer2, E(300) - immediateOf(E(300), 2000n) + E(200)], // 440
+                [backer3, E(600) - immediateOf(E(600), 1000n)],          // 540
             ];
-
-            for (let i = 0; i < 4; i++) {
-                await testToken.connect(backer1).approve(await project.getAddress(), cycles[i].amount);
-                if (cycles[i].immediate > 0) {
-                    await project.connect(backer1).sendFundsWithImmediate(cycles[i].amount, cycles[i].immediate);
-                } else {
-                    await project.connect(backer1).sendFunds(cycles[i].amount);
-                }
-                await project.connect(backer1).withdrawAsContributor();
+            expect(await project.totalLocked()).to.equal(E(1480));
+            expect(await project.totalImmediate()).to.equal(immediate);
+            for (const [backer, locked] of shares) {
+                expect((await project.contributions(backer.address)).locked).to.equal(locked);
             }
 
-            // Final contribution stays
-            const finalCycle = cycles[4];
-            await testToken.connect(backer1).approve(await project.getAddress(), finalCycle.amount);
-            await project.connect(backer1).sendFundsWithImmediate(finalCycle.amount, finalCycle.immediate);
+            await signFor(project, immediate);
+            await settleByRuling(project, shares, 67n);
 
-            const expectedLocked = finalCycle.amount - (finalCycle.amount * finalCycle.immediate) / 10000n;
-            expect(await project.totalLocked()).to.equal(expectedLocked);
+            expect(await held(project)).to.equal(0n);
+        });
 
-            // Arbitrate
-            const arbitrationFee = (expectedLocked * BigInt(100)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
+        it("a withdrawal between other backers' contributions leaves their shares untouched through a 33% ruling", async function () {
+            const project = await create();
 
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract();
+            await add(project, backer1, E(1000));
+            await add(project, backer2, E(500));
+            expect(await withdraw(project, backer1)).to.equal(E(1000));
+            await P.fund(project, backer1, E(800), 2000);
+            await P.fund(project, backer3, E(300), 1000);
 
-            await project.connect(contractor).disputeAsContractor();
-            await project.connect(arbiter).arbitrate(77, "ruling");
+            const immediate = immediateOf(E(800), 2000n) + immediateOf(E(300), 1000n); // 160 + 30
+            const shares = [
+                [backer1, E(800) - immediateOf(E(800), 2000n)], // 640
+                [backer2, E(500)],
+                [backer3, E(300) - immediateOf(E(300), 1000n)], // 270
+            ];
+            expect(await project.totalLocked()).to.equal(E(1410));
+            expect(await project.totalImmediate()).to.equal(immediate);
+            for (const [backer, locked] of shares) {
+                expect((await project.contributions(backer.address)).locked).to.equal(locked);
+            }
 
-            const appealPeriod = await economy.appealPeriod();
-            await time.increase(appealPeriod + 1n);
-            await project.finalizeArbitration();
+            await signFor(project, immediate);
+            await settleByRuling(project, shares, 33n);
 
-            await project.connect(contractor).withdrawAsContractor();
-            await project.connect(backer1).withdrawAsContributor();
+            expect(await held(project)).to.equal(0n);
+        });
 
-            const finalBalance = await testToken.balanceOf(await project.getAddress());
-            console.log("5 cycles with varying immediates (77% ruling) - Final balance:", finalBalance.toString());
-            expect(finalBalance).to.equal(0);
+        it("a backer who withdraws an immediate contribution and returns with another is counted on the new one only", async function () {
+            const project = await create();
+
+            await add(project, backer1, E(500));
+            await P.fund(project, backer2, E(500), 1000);
+            await add(project, backer3, E(500));
+
+            // Backer2 leaves with the whole contribution, immediate portion included
+            expect(await withdraw(project, backer2)).to.equal(E(500));
+            expect(await project.totalImmediate()).to.equal(0n);
+
+            await P.fund(project, backer2, E(400), 2000);
+
+            const immediate = immediateOf(E(400), 2000n); // 80
+            const shares = [
+                [backer1, E(500)],
+                [backer2, E(400) - immediate], // 320
+                [backer3, E(500)],
+            ];
+            expect(await project.totalLocked()).to.equal(E(1320));
+            expect(await project.totalImmediate()).to.equal(immediate);
+
+            await signFor(project, immediate);
+            await settleByRuling(project, shares, 75n);
+
+            expect(await held(project)).to.equal(0n);
         });
     });
 
-    describe("Edge Cases with Contribution Patterns", function() {
+    describe("Multiple Add/Withdraw Cycles", function () {
 
-        it("should handle add with 0% immediate, withdraw, add with 20% immediate, complete", async function() {
-            const project = await createERC20Project();
+        it("only the contribution left after three add and withdraw cycles is in the project", async function () {
+            const project = await create();
 
-            // Add with 0%
-            await testToken.connect(backer1).approve(await project.getAddress(), ethers.parseEther("1000"));
-            await project.connect(backer1).sendFunds(ethers.parseEther("1000"));
+            await add(project, backer1, E(100));
+            expect(await withdraw(project, backer1)).to.equal(E(100));
 
-            // Withdraw
-            await project.connect(backer1).withdrawAsContributor();
+            await add(project, backer1, E(200));
+            expect(await withdraw(project, backer1)).to.equal(E(200));
 
-            // Add with 20%
-            await testToken.connect(backer1).approve(await project.getAddress(), ethers.parseEther("1000"));
-            await project.connect(backer1).sendFundsWithImmediate(ethers.parseEther("1000"), 2000n);
+            await P.fund(project, backer1, E(300), 1000);
+            expect(await withdraw(project, backer1)).to.equal(E(300));
 
-            expect(await project.totalLocked()).to.equal(ethers.parseEther("800"));
-            expect(await project.totalImmediate()).to.equal(ethers.parseEther("200"));
+            // The contribution that stays
+            await P.fund(project, backer1, E(1000), 2000);
 
-            // Complete through arbitration
-            const totalLocked = await project.totalLocked();
-            const arbitrationFee = (totalLocked * BigInt(100)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
+            const immediate = immediateOf(E(1000), 2000n); // 200
+            expect(await project.totalLocked()).to.equal(E(800));
+            expect(await project.totalImmediate()).to.equal(immediate);
+            expect(await project.projectValue()).to.equal(E(1000));
+            expect(await held(project)).to.equal(E(1000));
 
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract();
+            await signFor(project, immediate);
+            await settleByRuling(project, [[backer1, E(800)]], 50n);
 
-            await project.connect(contractor).disputeAsContractor();
-            await project.connect(arbiter).arbitrate(100, "ruling");
-
-            const appealPeriod = await economy.appealPeriod();
-            await time.increase(appealPeriod + 1n);
-            await project.finalizeArbitration();
-
-            await project.connect(contractor).withdrawAsContractor();
-            await project.connect(backer1).withdrawAsContributor();
-
-            expect(await testToken.balanceOf(await project.getAddress())).to.equal(0);
+            expect(await held(project)).to.equal(0n);
         });
 
-        it("should handle odd amounts through add/withdraw/add pattern", async function() {
-            const project = await createERC20Project();
+        it("four cycles with different immediate portions leave nothing behind for the fifth contribution", async function () {
+            const project = await create();
 
-            // Odd amounts
-            await testToken.connect(backer1).approve(await project.getAddress(), ethers.parseEther("123.456789"));
-            await project.connect(backer1).sendFunds(ethers.parseEther("123.456789"));
-            await project.connect(backer1).withdrawAsContributor();
+            const cycles = [
+                { amount: E(100), immediate: 0n },
+                { amount: E(200), immediate: 500n },
+                { amount: E(150), immediate: 1000n },
+                { amount: E(300), immediate: 1500n },
+            ];
+            for (const { amount, immediate } of cycles) {
+                if (immediate > 0n) await P.fund(project, backer1, amount, immediate);
+                else await add(project, backer1, amount);
+                expect(await withdraw(project, backer1)).to.equal(amount);
+                expect(await project.totalImmediate()).to.equal(0n);
+                expect(await project.totalLocked()).to.equal(0n);
+            }
 
-            await testToken.connect(backer1).approve(await project.getAddress(), ethers.parseEther("987.654321"));
-            await project.connect(backer1).sendFundsWithImmediate(ethers.parseEther("987.654321"), 1337n); // 13.37%
+            // The contribution that stays
+            await P.fund(project, backer1, E(250), 2000);
 
-            const totalLocked = await project.totalLocked();
+            const immediate = immediateOf(E(250), 2000n); // 50
+            const locked = E(250) - immediate;
+            expect(await project.totalLocked()).to.equal(locked);
+            expect(await project.totalImmediate()).to.equal(immediate);
 
-            // Arbitrate
-            const arbitrationFee = (totalLocked * BigInt(100)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
+            await signFor(project, immediate);
+            await settleByRuling(project, [[backer1, locked]], 77n);
 
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract();
+            expect(await held(project)).to.equal(0n);
+        });
+    });
 
-            await project.connect(contractor).disputeAsContractor();
-            await project.connect(arbiter).arbitrate(47, "ruling"); // Prime percentage
+    describe("Edge Cases with Contribution Patterns", function () {
 
-            const appealPeriod = await economy.appealPeriod();
-            await time.increase(appealPeriod + 1n);
-            await project.finalizeArbitration();
+        it("a contribution without an immediate portion replaced by one with 20% pays the contractor both parts on a 100% ruling", async function () {
+            const project = await create();
 
-            await project.connect(contractor).withdrawAsContractor();
-            await project.connect(backer1).withdrawAsContributor();
+            await add(project, backer1, E(1000));
+            expect(await withdraw(project, backer1)).to.equal(E(1000));
 
-            const finalBalance = await testToken.balanceOf(await project.getAddress());
-            console.log("Odd amounts through add/withdraw/add (47% ruling) - Final balance:", finalBalance.toString());
-            expect(finalBalance).to.equal(0);
+            await P.fund(project, backer1, E(1000), 2000);
+            expect(await project.totalLocked()).to.equal(E(800));
+            expect(await project.totalImmediate()).to.equal(E(200));
+
+            // 200 at signing and the 800 the ruling gives: the backer gets nothing back, deposit included
+            await signFor(project, E(200));
+            await settleByRuling(project, [[backer1, E(800)]], 100n);
+
+            expect(await project.spentBy(backer1.address)).to.equal(E(1000) + deposit(E(800)));
+            expect(await held(project)).to.equal(0n);
+        });
+
+        it("amounts that are not round survive an add, withdraw and add pattern and a 47% ruling", async function () {
+            const project = await create();
+
+            const first = ethers.parseEther("123.456789");
+            const second = ethers.parseEther("987.654321");
+
+            await add(project, backer1, first);
+            expect(await withdraw(project, backer1)).to.equal(first);
+
+            await P.fund(project, backer1, second, 1337); // 13.37%
+
+            const immediate = immediateOf(second, 1337n);
+            const locked = second - immediate;
+            expect(await project.totalImmediate()).to.equal(immediate);
+            expect(await project.totalLocked()).to.equal(locked);
+
+            await signFor(project, immediate);
+            await settleByRuling(project, [[backer1, locked]], 47n);
+
+            expect(await held(project)).to.equal(0n);
         });
     });
 });

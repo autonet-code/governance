@@ -44,26 +44,35 @@ contract HookToken is ERC20 {
     }
 }
 
-interface IProjectSign {
-    function signContract() external;
-}
-
-/// A contractor that re-enters signContract once, from the token's hook on its own stake transfer
-contract ReentrantSigner is ITokensToSend {
+/// A project party (a backer or the contractor) that calls the project again, once, from the token's
+/// hook on its own transfer
+contract ReentrantParty is ITokensToSend {
     address public project;
+    bytes public again;
     uint256 public depth;
 
-    function setProject(address p, address token) external {
+    function arm(address p, address token, bytes calldata data) external {
         project = p;
+        again = data;
+        depth = 0;
         IERC20(token).approve(p, type(uint256).max);
     }
 
-    function sign() external {
-        IProjectSign(project).signContract();
+    function exec(bytes calldata data) external {
+        _call(data);
     }
 
     function tokensToSend() external {
-        if (depth++ == 0) IProjectSign(project).signContract();
+        if (again.length > 0 && depth++ == 0) _call(again);
+    }
+
+    function _call(bytes memory data) private {
+        (bool ok, bytes memory ret) = project.call(data);
+        if (!ok) {
+            assembly {
+                revert(add(ret, 32), mload(ret))
+            }
+        }
     }
 }
 

@@ -1,8 +1,8 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
-const { passCoolingOff } = require("./helpers/coolingOff");
 const { deployClone } = require("./helpers/clones");
+const P = require("./helpers/projects");
 
 // Regression tests for the factory hijack and zero-cost REP farming fixed in Oct 2026, carried over
 // to JurisdictionFactory and the economy module.
@@ -116,27 +116,26 @@ describe("Security", function () {
         it("wash trading via immediate release + reimburse pays the treasury for every REP minted", async function () {
             // Alice is author, backer and arbiter; her second wallet is the contractor.
             const amount = ethers.parseEther("1000");
-            const tokenAddr = await testToken.getAddress();
+            const immediate = amount * 2000n / 10000n;
+            const platformFee = immediate * PLATFORM_FEE_BPS / 10000n;
+            const authorFee = (immediate - platformFee) * AUTHOR_FEE_BPS / 10000n;
             const registryAddr = await registry.getAddress();
 
             const startBalances = (await testToken.balanceOf(alice.address)) + (await testToken.balanceOf(aliceAlt.address));
             const treasuryBefore = await testToken.balanceOf(registryAddr);
 
             for (let i = 0; i < 3; i++) {
-                const receipt = await (await economy.connect(alice).createERC20Project(
-                    "wash", aliceAlt.address, alice.address, "t", "r", "d", tokenAddr)).wait();
-                const addr = receipt.logs.find(log => log.eventName === "NewProject").args.contractAddress;
-                const project = await ethers.getContractAt("ERC20Project", addr);
+                const project = await P.createProject(economy, {
+                    name: "wash", author: alice, contractor: aliceAlt, arbiter: alice, token: testToken });
 
-                await testToken.connect(alice).approve(addr, amount);
-                await project.connect(alice).sendFundsWithImmediate(amount, 2000); // 20% immediate
-                const stake = ((amount * 8000n / 10000n) * 500n / 10000n) / 2n;
-                await testToken.connect(aliceAlt).approve(addr, stake);
-                await passCoolingOff(project);
-                await project.connect(aliceAlt).signContract();
+                await P.fund(project, alice, amount, 2000); // 20% immediate
+                // Signing costs the contractor nothing, so each round costs the farmer only the fees
+                expect(await P.gained(project, aliceAlt, () => P.sign(project, aliceAlt)))
+                    .to.equal(immediate - platformFee - authorFee);
                 await project.connect(aliceAlt).reimburse();
-                await project.connect(alice).withdrawAsContributor();
-                await project.connect(aliceAlt).reclaimArbitrationStake();
+                expect(await P.gained(project, alice, () => project.connect(alice).withdrawAsContributor()))
+                    .to.equal(amount - immediate);
+                expect(await testToken.balanceOf(await project.getAddress())).to.equal(0n);
             }
 
             await claim.connect(alice).claim();
@@ -145,8 +144,9 @@ describe("Security", function () {
             const treasuryGain = (await testToken.balanceOf(registryAddr)) - treasuryBefore;
             const endBalances = (await testToken.balanceOf(alice.address)) + (await testToken.balanceOf(aliceAlt.address));
 
-            expect(repMinted).to.be.gt(0n);
-            expect(treasuryGain).to.be.gt(0n);
+            // Per round: the author fee and the immediate portion to Alice, the rest of it to her contractor
+            expect(repMinted).to.equal(3n * (authorFee + immediate + immediate - platformFee - authorFee));
+            expect(treasuryGain).to.equal(3n * platformFee);
             // Everything the farmer lost went to the treasury
             expect(startBalances - endBalances).to.equal(treasuryGain);
             // Each fee-paid token buys at most 2 * 10000 / MIN_PLATFORM_FEE_BPS REP (earning + spending side)

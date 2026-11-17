@@ -172,7 +172,7 @@ Binding the pending core to its originator stops anyone else from finalizing a h
 | Attached modules | Registry `modules.<name>` = `"<setup>:<id>"` | Chain ([modules.md](modules.md)) |
 | Economy REP claim watermarks | `EconomyRepClaim` | Chain |
 | Economy parameters, user earnings/spendings, project list | Economy | Chain |
-| Escrow balances, stage, parties, votes | Each project clone | Chain |
+| Escrow balances, stage, parties, terms, disputes and deposits | Each project clone | Chain |
 | Factory and implementation addresses per network | Firestore `contracts/<network>` (both projects) | Firestore, mirrored in [deployments.md](deployments.md) |
 | DAO, proposal, member and project views | Firestore collections | Derived by the indexer; rebuildable from chain |
 

@@ -1,7 +1,7 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
-const { passCoolingOff } = require("./helpers/coolingOff");
 const { deployClone } = require("./helpers/clones");
+const P = require("./helpers/projects");
 
 // Backers' spending is read from closed projects, so REP accrues without a withdrawal.
 describe("Backer spending", function () {
@@ -9,12 +9,7 @@ describe("Backer spending", function () {
     let deployer, timelock, author, backer, contractor, arbiter;
     let economy, registry, repToken, claim;
 
-    async function createProject() {
-        const receipt = await (await economy.connect(author).createProject(
-            "p", contractor.address, arbiter.address, "t", "r", "d")).wait();
-        const addr = receipt.logs.find(l => l.eventName === "NewProject").args.contractAddress;
-        return ethers.getContractAt("NativeProject", addr);
-    }
+    const createProject = () => P.createProject(economy, { name: "p", author, contractor, arbiter });
 
     async function spentNative(user) {
         const profile = await economy.getUser(user);
@@ -47,11 +42,16 @@ describe("Backer spending", function () {
         await project.connect(backer).sendFundsWithImmediate(2000, { value: amount });
         expect(await spentNative(backer.address)).to.equal(0n);
 
-        await passCoolingOff(project);
-        await project.connect(contractor).signContract({ value: ethers.parseEther("0.2") });
+        await P.sign(project, contractor);
         expect(await spentNative(backer.address)).to.equal(0n); // not closed yet
 
-        await project.connect(backer).voteToReleasePayment();
+        await project.connect(contractor).declareDone();
+        expect(await spentNative(backer.address)).to.equal(0n); // the backer can still dispute their share
+
+        // Nobody disputed: the window's close gives the contractor the whole contribution
+        await P.passReview(project);
+        await project.connect(contractor).closeReview();
+        expect(await project.stage()).to.equal(P.Stage.Closed);
         expect(await spentNative(backer.address)).to.equal(amount);
 
         await claim.connect(backer).claim();
@@ -61,8 +61,7 @@ describe("Backer spending", function () {
     it("does not double count when the backer also withdraws", async function () {
         const project = await createProject();
         await project.connect(backer).sendFunds({ value: ethers.parseEther("10") });
-        await passCoolingOff(project);
-        await project.connect(contractor).signContract({ value: ethers.parseEther("0.25") });
+        await P.sign(project, contractor);
         await project.connect(contractor).reimburse(); // full refund: nothing spent
 
         expect(await spentNative(backer.address)).to.equal(0n);
@@ -74,8 +73,7 @@ describe("Backer spending", function () {
     it("counts only the immediate portion when the contractor reimburses", async function () {
         const project = await createProject();
         await project.connect(backer).sendFundsWithImmediate(2000, { value: ethers.parseEther("10") });
-        await passCoolingOff(project);
-        await project.connect(contractor).signContract({ value: ethers.parseEther("0.2") });
+        await P.sign(project, contractor);
         await project.connect(contractor).reimburse();
 
         expect(await spentNative(backer.address)).to.equal(ethers.parseEther("2"));
@@ -94,9 +92,10 @@ describe("Backer spending", function () {
         const treasury = await ethers.provider.getBalance(await registry.getAddress());
         await project.connect(timelock).daoVeto();
 
-        // The platform fee on the refund goes to the treasury
-        const fee = amount * (await economy.platformFeeBps()) / 10000n;
-        expect(fee).to.be.greaterThan(0n);
+        // The platform fee on the refund goes to the treasury: 1%, the Economy's default, fixed for
+        // this project when its parties were named
+        const fee = amount * 100n / 10000n;
+        expect((await project.terms()).platformFeeBps).to.equal(100n);
         expect(await ethers.provider.getBalance(await registry.getAddress()) - treasury).to.equal(fee);
         expect(await spentNative(backer.address)).to.equal(fee);
         const before = await ethers.provider.getBalance(backer.address);

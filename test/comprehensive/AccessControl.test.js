@@ -2,7 +2,8 @@ const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
 const { passCoolingOff } = require("../helpers/coolingOff");
-const { deployClone } = require("../helpers/clones");
+const P = require("../helpers/projects");
+const { Stage, DAY, DURATION } = P;
 
 /**
  * Comprehensive Access Control Tests
@@ -13,507 +14,365 @@ const { deployClone } = require("../helpers/clones");
  * - Role-based access
  */
 describe("Comprehensive Access Control Tests", function () {
-    let economy, nativeProjectImpl, erc20ProjectImpl, testToken, mockRepToken, mockGovernor;
-    let deployer, timelock, registry, author, contractor, arbiter, backer1, backer2, randomUser;
+    let economy, testToken, timelock, author, contractor, arbiter, backer1, backer2, randomUser;
 
-    const ARBITRATION_FEE_BPS = 100;
-    const PLATFORM_FEE_BPS = 250;
-    const AUTHOR_FEE_BPS = 500;
+    const ARBITRATION_FEE_BPS = 100n;
+    const PLATFORM_FEE_BPS = 250n;
+    const AUTHOR_FEE_BPS = 500n;
     const PROJECT_THRESHOLD = ethers.parseEther("1000");
+    const AMOUNT = ethers.parseEther("1000");
 
-    async function createERC20Project() {
-        const tx = await economy.connect(author).createERC20Project(
-            "Test Project", contractor.address, arbiter.address, "terms", "repo", "desc",
-            await testToken.getAddress()
-        );
-        const receipt = await tx.wait();
-        const projectAddress = receipt.logs.find(log => log.eventName === 'NewProject').args.contractAddress;
-        return ethers.getContractAt("ERC20Project", projectAddress);
+    // What a backer puts down to dispute a locked share of x
+    const deposit = (x) => (x * ARBITRATION_FEE_BPS) / 10000n;
+    // What the contractor receives of a payout of x: the platform fee comes off first, the author fee off the rest
+    const net = (x) => {
+        const afterPlatform = x - (x * PLATFORM_FEE_BPS) / 10000n;
+        return afterPlatform - (afterPlatform * AUTHOR_FEE_BPS) / 10000n;
+    };
+
+    const createERC20Project = () =>
+        P.createProject(economy, { author, contractor, arbiter, token: testToken, name: "Test Project" });
+    const createOpenProject = () => P.createProject(economy, { author, token: testToken, name: "Test Project" });
+
+    // Funded by backer1 with 1000, all of it locked, and signed
+    async function signedProject() {
+        const project = await createERC20Project();
+        await P.fund(project, backer1, AMOUNT);
+        await P.sign(project, contractor);
+        return project;
     }
 
-    async function createOpenProject() {
-        // Create project without parties set
-        const tx = await economy.connect(author).createERC20Project(
-            "Test Project", ethers.ZeroAddress, ethers.ZeroAddress, "terms", "repo", "desc",
-            await testToken.getAddress()
-        );
-        const receipt = await tx.wait();
-        const projectAddress = receipt.logs.find(log => log.eventName === 'NewProject').args.contractAddress;
-        return ethers.getContractAt("ERC20Project", projectAddress);
+    // In arbitration: backer1 disputed the whole 1000 and the contractor contested
+    async function disputedProject() {
+        const project = await signedProject();
+        await P.toDispute(project, contractor, [backer1]);
+        return project;
     }
 
     beforeEach(async function () {
-        [deployer, timelock, registry, author, contractor, arbiter, backer1, backer2, randomUser] = await ethers.getSigners();
-
-        const NativeProjectImpl = await ethers.getContractFactory("NativeProject");
-        nativeProjectImpl = await NativeProjectImpl.deploy();
-        const ERC20ProjectImpl = await ethers.getContractFactory("ERC20Project");
-        erc20ProjectImpl = await ERC20ProjectImpl.deploy();
-        economy = await deployClone("Economy", ARBITRATION_FEE_BPS);
-        const TestToken = await ethers.getContractFactory("TestToken");
-        testToken = await TestToken.deploy();
-        const MockRepToken = await ethers.getContractFactory("MockRepToken");
-        mockRepToken = await MockRepToken.deploy();
-        const MockGovernor = await ethers.getContractFactory("MockGovernor");
-        mockGovernor = await MockGovernor.deploy();
-
-        await economy.connect(deployer).setImplementations(
-            await nativeProjectImpl.getAddress(),
-            await erc20ProjectImpl.getAddress()
-        );
-        await economy.connect(deployer).setDaoAddresses(
-            timelock.address, registry.address, await mockGovernor.getAddress(), await mockRepToken.getAddress()
-        );
+        let rep;
+        ({ economy, token: testToken, rep, timelock } = await P.economyFixture({
+            arbitrationFeeBps: ARBITRATION_FEE_BPS,
+            platformFeeBps: PLATFORM_FEE_BPS,
+            authorFeeBps: AUTHOR_FEE_BPS,
+            coolingOff: DAY,
+        }));
+        // The first four signers are the fixture's deployer, timelock, treasury and governor
+        [, , , , author, contractor, arbiter, backer1, backer2, randomUser] = await ethers.getSigners();
 
         await economy.connect(timelock).setProjectThreshold(PROJECT_THRESHOLD);
-        await economy.connect(timelock).setPlatformFee(PLATFORM_FEE_BPS);
-        await economy.connect(timelock).setAuthorFee(AUTHOR_FEE_BPS);
+        await rep.mint(author.address, PROJECT_THRESHOLD);
 
-        await mockRepToken.mint(author.address, PROJECT_THRESHOLD);
-
-        await testToken.connect(deployer).transfer(backer1.address, ethers.parseEther("100000"));
-        await testToken.connect(deployer).transfer(backer2.address, ethers.parseEther("100000"));
-        await testToken.connect(deployer).transfer(contractor.address, ethers.parseEther("100000"));
+        for (const s of [backer1, backer2, contractor]) {
+            await testToken.transfer(s.address, ethers.parseEther("100000"));
+        }
     });
 
-    describe("setParties Access Control", function() {
+    describe("setParties Access Control", function () {
 
-        it("should allow only author to set parties", async function() {
+        it("only the author can name the parties", async function () {
             const project = await createOpenProject();
 
             await expect(
-                project.connect(randomUser).setParties(contractor.address, arbiter.address, "terms")
+                project.connect(randomUser).setParties(contractor.address, arbiter.address, "terms", DURATION)
             ).to.be.revertedWith("Only the Project's Author can set the other parties.");
 
-            // Author can set
-            await project.connect(author).setParties(contractor.address, arbiter.address, "terms");
+            await project.connect(author).setParties(contractor.address, arbiter.address, "terms", DURATION);
             expect(await project.contractor()).to.equal(contractor.address);
+            expect(await project.arbiter()).to.equal(arbiter.address);
+            expect((await project.terms()).duration).to.equal(BigInt(DURATION));
         });
 
-        it("should only allow setParties in Open stage", async function() {
-            const project = await createERC20Project(); // Already in Pending stage
+        it("the parties can only be named while the project is open", async function () {
+            const project = await createERC20Project(); // parties named at creation: already pending
 
             await expect(
-                project.connect(author).setParties(contractor.address, arbiter.address, "terms")
+                project.connect(author).setParties(contractor.address, arbiter.address, "terms", DURATION)
             ).to.be.revertedWith("Parties can only be set in 'open' stage.");
         });
     });
 
-    describe("signContract Access Control", function() {
+    describe("signContract Access Control", function () {
 
-        it("should allow only contractor to sign", async function() {
+        it("only the contractor can sign, and signing costs them nothing", async function () {
             const project = await createERC20Project();
-            const amount = ethers.parseEther("1000");
-
-            await testToken.connect(backer1).approve(await project.getAddress(), amount);
-            await project.connect(backer1).sendFunds(amount);
-
-            const arbitrationFee = (amount * BigInt(ARBITRATION_FEE_BPS)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-
+            await P.fund(project, backer1, AMOUNT);
             await passCoolingOff(project);
+
             await expect(
                 project.connect(randomUser).signContract()
             ).to.be.revertedWith("Only the designated contractor can sign the contract");
 
-            // Contractor can sign
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract();
+            // No stake is taken at signing: the contractor has approved nothing and pays nothing
+            expect(await P.gained(project, contractor, () => project.connect(contractor).signContract())).to.equal(0n);
+            expect(await project.stage()).to.equal(Stage.Ongoing);
+            expect(await testToken.balanceOf(await project.getAddress())).to.equal(AMOUNT);
         });
 
-        it("should only allow signing in Pending stage", async function() {
-            // Create project with valid contractor, sign it, then try to sign again
-            const project = await createERC20Project();
-            const amount = ethers.parseEther("1000");
+        it("a project can only be signed while it is pending", async function () {
+            const project = await signedProject();
 
-            await testToken.connect(backer1).approve(await project.getAddress(), amount);
-            await project.connect(backer1).sendFunds(amount);
-
-            const arbitrationFee = (amount * BigInt(ARBITRATION_FEE_BPS)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract();
-
-            // Project is now Ongoing - trying to sign again should fail
-            await passCoolingOff(project);
             await expect(
                 project.connect(contractor).signContract()
             ).to.be.revertedWith("The project can only be signed while in `pending` stage.");
         });
 
-        it("should enforce cooling off period when parties set after creation", async function() {
-            // Projects created with parties already set don't have cooling off period
-            // Cooling off only applies when setParties is called after creation
+        it("signing waits for the cooling-off that starts when the parties are named", async function () {
             const project = await createOpenProject();
-            const amount = ethers.parseEther("1000");
+            await P.fund(project, backer1, AMOUNT);
 
-            // Add funds while open
-            await testToken.connect(backer1).approve(await project.getAddress(), amount);
-            await project.connect(backer1).sendFunds(amount);
+            await project.connect(author).setParties(contractor.address, arbiter.address, "terms", DURATION);
+            const coolingOffEnds = BigInt(await time.latest()) + BigInt(DAY);
+            expect(await project.coolingOffPeriodEnds()).to.equal(coolingOffEnds);
 
-            // Set parties - this triggers cooling off period
-            await project.connect(author).setParties(contractor.address, arbiter.address, "terms");
+            const blocked = "Contract signing is blocked during the cooling-off period.";
+            await expect(project.connect(contractor).signContract()).to.be.revertedWith(blocked);
 
-            const arbitrationFee = (amount * BigInt(ARBITRATION_FEE_BPS)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
+            // The last moment of the cooling-off still belongs to the backers
+            await time.setNextBlockTimestamp(coolingOffEnds);
+            await expect(project.connect(contractor).signContract()).to.be.revertedWith(blocked);
 
-            // Try to sign immediately (within cooling off) - should fail
-            await expect(
-                project.connect(contractor).signContract()
-            ).to.be.revertedWith("Contract signing is blocked during the cooling-off period.");
-
-            // Wait for cooling off period
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-
-            // Now should succeed
-            await passCoolingOff(project);
+            await P.after(coolingOffEnds);
             await project.connect(contractor).signContract();
-            expect(await project.stage()).to.equal(2); // Ongoing
+            expect(await project.stage()).to.equal(Stage.Ongoing);
         });
     });
 
-    describe("Voting Access Control", function() {
+    describe("dispute Access Control", function () {
 
-        it("should only allow contributors with locked funds to vote", async function() {
-            const project = await createERC20Project();
-            const amount = ethers.parseEther("1000");
+        it("only a backer with locked funds can dispute", async function () {
+            const project = await signedProject();
+            await project.connect(contractor).declareDone();
 
-            await testToken.connect(backer1).approve(await project.getAddress(), amount);
-            await project.connect(backer1).sendFunds(amount);
+            const refused = "Only backers with locked funds can dispute";
+            await expect(project.connect(randomUser).dispute()).to.be.revertedWith(refused);
+            await expect(project.connect(contractor).dispute()).to.be.revertedWith(refused);
+            await expect(project.connect(arbiter).dispute()).to.be.revertedWith(refused);
 
-            const arbitrationFee = (amount * BigInt(ARBITRATION_FEE_BPS)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
-
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract();
-
-            await expect(
-                project.connect(randomUser).voteToDispute()
-            ).to.be.revertedWith("Only contributors with locked funds can vote");
-
-            await expect(
-                project.connect(randomUser).voteToReleasePayment()
-            ).to.be.revertedWith("Only contributors with locked funds can vote");
+            await P.dispute(project, backer1);
+            expect(await project.disputing(backer1.address)).to.equal(true);
+            expect(await project.depositOf(backer1.address)).to.equal(deposit(AMOUNT));
+            expect(await project.totalDisputed()).to.equal(AMOUNT);
         });
 
-        it("should only allow voting in Ongoing stage", async function() {
+        it("a share can only be disputed during the dispute window", async function () {
             const project = await createERC20Project();
-            const amount = ethers.parseEther("1000");
+            await P.fund(project, backer1, AMOUNT);
+            const refused = "Shares can only be disputed during the dispute window";
 
-            await testToken.connect(backer1).approve(await project.getAddress(), amount);
-            await project.connect(backer1).sendFunds(amount);
+            await expect(project.connect(backer1).dispute()).to.be.revertedWith(refused); // pending
 
-            // Try voting in Pending stage
-            await expect(
-                project.connect(backer1).voteToDispute()
-            ).to.be.revertedWith("Project must be ongoing to vote");
+            await P.sign(project, contractor);
+            await expect(project.connect(backer1).dispute()).to.be.revertedWith(refused); // ongoing: nothing declared yet
+
+            await project.connect(contractor).declareDone();
+            await P.passReview(project);
+            await expect(project.connect(backer1).dispute()).to.be.revertedWith(refused); // the window has closed
+            expect(await project.totalDisputed()).to.equal(0n);
         });
     });
 
-    describe("disputeAsContractor Access Control", function() {
+    describe("contest Access Control", function () {
 
-        it("should only allow contractor to dispute as contractor", async function() {
-            const project = await createERC20Project();
-            const amount = ethers.parseEther("1000");
+        it("only the contractor can contest the disputes", async function () {
+            const project = await signedProject();
+            await project.connect(contractor).declareDone();
+            await P.dispute(project, backer1);
+            await P.passReview(project);
 
-            await testToken.connect(backer1).approve(await project.getAddress(), amount);
-            await project.connect(backer1).sendFunds(amount);
+            await expect(project.connect(randomUser).contest()).to.be.revertedWith("Only the contractor can contest");
+            await expect(project.connect(backer1).contest()).to.be.revertedWith("Only the contractor can contest");
 
-            const arbitrationFee = (amount * BigInt(ARBITRATION_FEE_BPS)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
-
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract();
-
-            await expect(
-                project.connect(randomUser).disputeAsContractor()
-            ).to.be.revertedWith("Only the designated Contractor can call this function");
-
-            // Contractor can dispute
-            await project.connect(contractor).disputeAsContractor();
-            expect(await project.stage()).to.equal(3); // Dispute
+            await P.contest(project, contractor);
+            expect(await project.stage()).to.equal(Stage.Dispute);
+            // The contractor matches what the disputing backers put down
+            expect(await project.contractorDeposit()).to.equal(deposit(AMOUNT));
         });
 
-        it("should only allow disputeAsContractor in Ongoing stage", async function() {
+        it("the contractor can only contest once the dispute window has closed", async function () {
             const project = await createERC20Project();
+            await P.fund(project, backer1, AMOUNT);
+            const refused = "The dispute window is still open";
 
-            await expect(
-                project.connect(contractor).disputeAsContractor()
-            ).to.be.revertedWith("This can only be called while the project is ongoing");
+            await expect(project.connect(contractor).contest()).to.be.revertedWith(refused); // pending
+
+            await P.sign(project, contractor);
+            await expect(project.connect(contractor).contest()).to.be.revertedWith(refused); // ongoing
+
+            await project.connect(contractor).declareDone();
+            await P.dispute(project, backer1);
+            await expect(P.contest(project, contractor)).to.be.revertedWith(refused); // backers can still dispute
+            expect(await project.stage()).to.equal(Stage.Review);
         });
     });
 
-    describe("reimburse Access Control", function() {
+    describe("reimburse Access Control", function () {
 
-        it("should only allow contractor to reimburse", async function() {
-            const project = await createERC20Project();
-            const amount = ethers.parseEther("1000");
-
-            await testToken.connect(backer1).approve(await project.getAddress(), amount);
-            await project.connect(backer1).sendFunds(amount);
-
-            const arbitrationFee = (amount * BigInt(ARBITRATION_FEE_BPS)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
-
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract();
+        it("only the contractor can give the work up", async function () {
+            const project = await signedProject();
 
             await expect(
                 project.connect(randomUser).reimburse()
             ).to.be.revertedWith("Only the contractor can call this function.");
 
-            // Contractor can reimburse
             await project.connect(contractor).reimburse();
-            expect(await project.stage()).to.equal(6); // Closed
+            expect(await project.stage()).to.equal(Stage.Closed);
         });
     });
 
-    describe("arbitrate Access Control", function() {
+    describe("arbitrate Access Control", function () {
 
-        it("should only allow arbiter to arbitrate", async function() {
-            const project = await createERC20Project();
-            const amount = ethers.parseEther("1000");
-
-            await testToken.connect(backer1).approve(await project.getAddress(), amount);
-            await project.connect(backer1).sendFunds(amount);
-
-            const arbitrationFee = (amount * BigInt(ARBITRATION_FEE_BPS)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
-
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract();
-
-            await project.connect(contractor).disputeAsContractor();
+        it("only the arbiter can rule", async function () {
+            const project = await disputedProject();
 
             await expect(
                 project.connect(randomUser).arbitrate(50, "ruling")
             ).to.be.revertedWith("Only the Arbiter can call this function");
-
-            // Arbiter can arbitrate
-            await project.connect(arbiter).arbitrate(50, "ruling");
-        });
-
-        it("should only allow arbitration in Dispute stage", async function() {
-            const project = await createERC20Project();
-            const amount = ethers.parseEther("1000");
-
-            await testToken.connect(backer1).approve(await project.getAddress(), amount);
-            await project.connect(backer1).sendFunds(amount);
-
-            const arbitrationFee = (amount * BigInt(ARBITRATION_FEE_BPS)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
-
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract();
-
-            // In Ongoing stage, not Dispute
             await expect(
-                project.connect(arbiter).arbitrate(50, "ruling")
-            ).to.be.revertedWith("Arbitration can only occur if the project is in dispute.");
+                project.connect(contractor).arbitrate(100, "ruling")
+            ).to.be.revertedWith("Only the Arbiter can call this function");
+
+            await project.connect(arbiter).arbitrate(50, "ruling");
+            expect(await project.stage()).to.equal(Stage.Appealable);
+            expect(await project.originalDisputeResolution()).to.equal(50n);
         });
 
-        it("should reject invalid ruling percentages", async function() {
-            const project = await createERC20Project();
-            const amount = ethers.parseEther("1000");
+        it("the arbiter can only rule on a project in dispute", async function () {
+            const project = await signedProject();
+            const refused = "Arbitration can only occur if the project is in dispute.";
 
-            await testToken.connect(backer1).approve(await project.getAddress(), amount);
-            await project.connect(backer1).sendFunds(amount);
+            await expect(project.connect(arbiter).arbitrate(50, "ruling")).to.be.revertedWith(refused); // ongoing
 
-            const arbitrationFee = (amount * BigInt(ARBITRATION_FEE_BPS)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
+            // A disputed share is not in arbitration until the contractor contests
+            await project.connect(contractor).declareDone();
+            await P.dispute(project, backer1);
+            await expect(project.connect(arbiter).arbitrate(50, "ruling")).to.be.revertedWith(refused);
+            await P.passReview(project);
+            await expect(project.connect(arbiter).arbitrate(50, "ruling")).to.be.revertedWith(refused);
+        });
 
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract();
-
-            await project.connect(contractor).disputeAsContractor();
+        it("a ruling above 100 percent is refused", async function () {
+            const project = await disputedProject();
 
             await expect(
                 project.connect(arbiter).arbitrate(101, "ruling")
             ).to.be.revertedWith("Resolution needs to be a number between 0 and 100");
+            expect(await project.stage()).to.equal(Stage.Dispute);
         });
     });
 
-    describe("withdrawAsContractor Access Control", function() {
+    describe("withdrawAsContractor Access Control", function () {
 
-        it("should only allow contractor to withdraw as contractor", async function() {
-            const project = await createERC20Project();
-            const amount = ethers.parseEther("1000");
-
-            await testToken.connect(backer1).approve(await project.getAddress(), amount);
-            await project.connect(backer1).sendFunds(amount);
-
-            const arbitrationFee = (amount * BigInt(ARBITRATION_FEE_BPS)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
-
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract();
-
-            await project.connect(contractor).disputeAsContractor();
+        it("only the contractor can withdraw as contractor", async function () {
+            const project = await disputedProject();
             await project.connect(arbiter).arbitrate(50, "ruling");
-
-            const appealPeriod = await economy.appealPeriod();
-            await time.increase(appealPeriod + 1n);
+            await time.increaseTo((await project.appealEnds()) + 1n);
             await project.finalizeArbitration();
 
             await expect(
                 project.connect(randomUser).withdrawAsContractor()
             ).to.be.revertedWith("Only the contractor can withdraw.");
+            await expect(
+                project.connect(backer1).withdrawAsContractor()
+            ).to.be.revertedWith("Only the contractor can withdraw.");
+
+            // Half of the disputed 1000 is the contractor's, less the fees
+            expect(await P.gained(project, contractor, () => project.connect(contractor).withdrawAsContractor()))
+                .to.equal(net((AMOUNT * 50n) / 100n));
         });
 
-        it("should only allow withdrawal in Closed stage", async function() {
-            const project = await createERC20Project();
-            const amount = ethers.parseEther("1000");
-
-            await testToken.connect(backer1).approve(await project.getAddress(), amount);
-            await project.connect(backer1).sendFunds(amount);
-
-            const arbitrationFee = (amount * BigInt(ARBITRATION_FEE_BPS)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
-
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract();
+        it("the contractor has nothing to withdraw until the dispute window has closed", async function () {
+            const project = await signedProject();
 
             await expect(
                 project.connect(contractor).withdrawAsContractor()
-            ).to.be.revertedWith("The contractor can only withdraw once the project is closed.");
+            ).to.be.revertedWith("Nothing to withdraw"); // ongoing
+
+            await project.connect(contractor).declareDone();
+            const reviewEnds = await project.reviewEnds();
+            await time.setNextBlockTimestamp(reviewEnds); // the window's last moment is still the backers'
+            await expect(
+                project.connect(contractor).withdrawAsContractor()
+            ).to.be.revertedWith("Nothing to withdraw");
+            expect(await project.stage()).to.equal(Stage.Review);
+
+            // Nobody disputed: the whole 1000 is the contractor's from the next moment on
+            await P.after(reviewEnds);
+            expect(await P.gained(project, contractor, () => project.connect(contractor).withdrawAsContractor()))
+                .to.equal(net(AMOUNT));
+            expect(await project.stage()).to.equal(Stage.Closed);
         });
     });
 
-    describe("Stage Transitions", function() {
+    describe("Stage Transitions", function () {
 
-        it("should follow correct stage transitions: Open -> Pending -> Ongoing -> Closed", async function() {
+        it("a project the contractor gives up goes Open, Pending, Ongoing, Closed", async function () {
             const project = await createOpenProject();
+            expect(await project.stage()).to.equal(Stage.Open);
 
-            expect(await project.stage()).to.equal(0); // Open
+            await project.connect(author).setParties(contractor.address, arbiter.address, "terms", DURATION);
+            expect(await project.stage()).to.equal(Stage.Pending);
 
-            await project.connect(author).setParties(contractor.address, arbiter.address, "terms");
-            expect(await project.stage()).to.equal(1); // Pending
-
-            const amount = ethers.parseEther("1000");
-            await testToken.connect(backer1).approve(await project.getAddress(), amount);
-            await project.connect(backer1).sendFunds(amount);
-
-            const arbitrationFee = (amount * BigInt(ARBITRATION_FEE_BPS)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
-
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract();
-            expect(await project.stage()).to.equal(2); // Ongoing
+            await P.fund(project, backer1, AMOUNT);
+            await P.sign(project, contractor);
+            expect(await project.stage()).to.equal(Stage.Ongoing);
 
             await project.connect(contractor).reimburse();
-            expect(await project.stage()).to.equal(6); // Closed
+            expect(await project.stage()).to.equal(Stage.Closed);
         });
 
-        it("should follow correct stage transitions: Ongoing -> Dispute -> Appealable -> Closed", async function() {
-            const project = await createERC20Project();
-            const amount = ethers.parseEther("1000");
+        it("a contested project goes Ongoing, Review, Dispute, Appealable, Closed", async function () {
+            const project = await signedProject();
+            expect(await project.stage()).to.equal(2n); // Ongoing
 
-            await testToken.connect(backer1).approve(await project.getAddress(), amount);
-            await project.connect(backer1).sendFunds(amount);
+            await project.connect(contractor).declareDone();
+            expect(await project.stage()).to.equal(3n); // Review
 
-            const arbitrationFee = (amount * BigInt(ARBITRATION_FEE_BPS)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
+            // A dispute alone moves nothing: the project waits in Review for the contractor to contest
+            await P.dispute(project, backer1);
+            await P.passReview(project);
+            expect(await project.stage()).to.equal(3n);
 
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract();
-            expect(await project.stage()).to.equal(2); // Ongoing
-
-            await project.connect(contractor).disputeAsContractor();
-            expect(await project.stage()).to.equal(3); // Dispute
+            await P.contest(project, contractor);
+            expect(await project.stage()).to.equal(4n); // Dispute
 
             await project.connect(arbiter).arbitrate(50, "ruling");
-            expect(await project.stage()).to.equal(4); // Appealable
+            expect(await project.stage()).to.equal(5n); // Appealable
 
-            const appealPeriod = await economy.appealPeriod();
-            await time.increase(appealPeriod + 1n);
+            await time.increaseTo((await project.appealEnds()) + 1n);
             await project.finalizeArbitration();
-            expect(await project.stage()).to.equal(6); // Closed
+            expect(await project.stage()).to.equal(6n); // Closed
         });
     });
 
-    describe("Contribution Stage Restrictions", function() {
+    describe("Contribution Stage Restrictions", function () {
 
-        it("should allow contributions in Open stage", async function() {
+        it("an open project takes contributions", async function () {
             const project = await createOpenProject();
-            const amount = ethers.parseEther("1000");
 
-            await testToken.connect(backer1).approve(await project.getAddress(), amount);
-            await project.connect(backer1).sendFunds(amount);
+            await testToken.connect(backer1).approve(await project.getAddress(), AMOUNT);
+            await project.connect(backer1).sendFunds(AMOUNT);
 
-            expect(await project.projectValue()).to.equal(amount);
+            expect(await project.projectValue()).to.equal(AMOUNT);
         });
 
-        it("should allow contributions in Pending stage", async function() {
+        it("a pending project takes contributions", async function () {
             const project = await createERC20Project();
-            const amount = ethers.parseEther("1000");
 
-            await testToken.connect(backer1).approve(await project.getAddress(), amount);
-            await project.connect(backer1).sendFunds(amount);
+            await testToken.connect(backer1).approve(await project.getAddress(), AMOUNT);
+            await project.connect(backer1).sendFunds(AMOUNT);
 
-            expect(await project.projectValue()).to.equal(amount);
+            expect(await project.projectValue()).to.equal(AMOUNT);
         });
 
-        it("should NOT allow contributions in Ongoing stage", async function() {
-            const project = await createERC20Project();
-            const amount = ethers.parseEther("1000");
+        it("a signed project takes no more contributions", async function () {
+            const project = await signedProject();
 
-            await testToken.connect(backer1).approve(await project.getAddress(), amount);
-            await project.connect(backer1).sendFunds(amount);
-
-            const arbitrationFee = (amount * BigInt(ARBITRATION_FEE_BPS)) / 10000n;
-            const contractorStake = arbitrationFee / 2n;
-            await testToken.connect(contractor).approve(await project.getAddress(), contractorStake);
-
-            const coolingOff = await economy.coolingOffPeriod();
-            await time.increase(coolingOff + 1n);
-            await passCoolingOff(project);
-            await project.connect(contractor).signContract();
-
-            await testToken.connect(backer2).approve(await project.getAddress(), amount);
+            await testToken.connect(backer2).approve(await project.getAddress(), AMOUNT);
             await expect(
-                project.connect(backer2).sendFunds(amount)
+                project.connect(backer2).sendFunds(AMOUNT)
             ).to.be.revertedWith("Funding is only allowed when the project is in 'open' or 'pending' stage.");
+            expect(await project.projectValue()).to.equal(AMOUNT);
         });
     });
 });

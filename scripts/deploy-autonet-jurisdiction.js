@@ -55,9 +55,10 @@ const ECONOMY = {
   platformFeeBps: 250,
   authorFeeBps: 500,
   coolingOffPeriod: 259200,
-  backersQuorumBps: 5100,
+  disputeWindow: 604800,
   projectThreshold: ethers.parseEther("10"),
   appealPeriod: 604800,
+  contestWindow: 259200,
 };
 
 const env = (k, d) => (process.env[k] === undefined || process.env[k] === "" ? d : process.env[k]);

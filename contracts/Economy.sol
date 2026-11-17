@@ -32,11 +32,18 @@ contract Economy is IEconomy, Initializable {
     address public constant override NATIVE_CURRENCY = 0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE;
 
     // --- STATE: DAO-Controlled Parameters ---
-    uint public arbitrationFeeBps;  // Unified arbitration fee in basis points (e.g., 500 = 5%)
+    // A project fixes the fees and periods below when its parties are named: changing one here applies
+    // to projects whose parties are named afterwards, never to money already committed under the old value.
+    // The arbiter fee, in basis points of a disputed share (e.g., 500 = 5%): what a backer deposits to
+    // dispute their share and the contractor matches to contest
+    uint public arbitrationFeeBps;
     uint public platformFeeBps;
     uint public authorFeeBps;
     uint public coolingOffPeriod;
-    uint public backersVoteQuorumBps;
+    // After the contractor declares the work done: how long backers have to dispute their share
+    uint public disputeWindow;
+    // After the dispute window: how long the contractor has to contest the disputes
+    uint public contestWindow;
     uint public projectThreshold;
     uint public appealPeriod;
     // How long an arbiter has to rule before anyone can close the dispute with a full refund
@@ -49,7 +56,7 @@ contract Economy is IEconomy, Initializable {
     uint public constant MAX_PLATFORM_FEE_BPS = 5000; // 50%
     // Platform + author fees stay well below 100% of any payout
     uint public constant MAX_AUTHOR_FEE_BPS = 2500; // 25%
-    uint public constant MAX_ARBITRATION_FEE_BPS = 2500; // 25% of the locked value
+    uint public constant MAX_ARBITRATION_FEE_BPS = 2500; // 25% of the disputed share
     // Backers always get this long to withdraw after the author names the contractor and arbiter.
     // Fixed by the deployer before the DAO takes over; the DAO can't lower it.
     uint public minCoolingOffPeriod;
@@ -103,9 +110,11 @@ contract Economy is IEconomy, Initializable {
         uint platformFeeBps;
         uint authorFeeBps;
         uint coolingOffPeriod;
-        uint backersVoteQuorumBps;
+        uint disputeWindow;
+        uint contestWindow;
         uint projectThreshold;
         uint appealPeriod;
+        uint arbitrationTimeout;
         uint maxImmediateBps;
         // Implementation addresses
         address nativeProjectImplementation;
@@ -122,7 +131,8 @@ contract Economy is IEconomy, Initializable {
     event AuthorFeeSet(uint newFeeBps);
     event ArbitrationFeeSet(uint newFeeBps);
     event CoolingOffPeriodSet(uint newPeriod);
-    event BackersVoteQuorumSet(uint newQuorumBps);
+    event DisputeWindowSet(uint newPeriod);
+    event ContestWindowSet(uint newPeriod);
     event ProjectThresholdSet(uint newThreshold);
     event AppealPeriodSet(uint newPeriod);
     event ArbitrationTimeoutSet(uint newTimeout);
@@ -143,7 +153,8 @@ contract Economy is IEconomy, Initializable {
         authorFeeBps = 100;   // 1%
         minCoolingOffPeriod = 1 days;
         coolingOffPeriod = 1 days;
-        backersVoteQuorumBps = 7000; // 70%
+        disputeWindow = 7 days;
+        contestWindow = 3 days;
         appealPeriod = 7 days;
         arbitrationTimeout = 30 days;
         maxImmediateBps = 2000; // 20% - max portion of contribution available to contractor immediately
@@ -191,24 +202,25 @@ contract Economy is IEconomy, Initializable {
 
     function getNumberOfProjects() public view returns (uint) { return deployedProjects.length; }
 
-    function getConfig() public view returns (EconomyConfig memory) {
-        return EconomyConfig({
-            timelockAddress: timelockAddress,
-            registryAddress: registryAddress,
-            governorAddress: governorAddress,
-            repTokenAddress: repTokenAddress,
-            arbitrationFeeBps: arbitrationFeeBps,
-            platformFeeBps: platformFeeBps,
-            authorFeeBps: authorFeeBps,
-            coolingOffPeriod: coolingOffPeriod,
-            backersVoteQuorumBps: backersVoteQuorumBps,
-            projectThreshold: projectThreshold,
-            appealPeriod: appealPeriod,
-            maxImmediateBps: maxImmediateBps,
-            nativeProjectImplementation: nativeProjectImplementation,
-            erc20ProjectImplementation: erc20ProjectImplementation,
-            numberOfProjects: deployedProjects.length
-        });
+    function getConfig() public view returns (EconomyConfig memory c) {
+        // Assigned field by field: a struct literal this long overflows the stack under viaIR
+        c.timelockAddress = timelockAddress;
+        c.registryAddress = registryAddress;
+        c.governorAddress = governorAddress;
+        c.repTokenAddress = repTokenAddress;
+        c.arbitrationFeeBps = arbitrationFeeBps;
+        c.platformFeeBps = platformFeeBps;
+        c.authorFeeBps = authorFeeBps;
+        c.coolingOffPeriod = coolingOffPeriod;
+        c.disputeWindow = disputeWindow;
+        c.contestWindow = contestWindow;
+        c.projectThreshold = projectThreshold;
+        c.appealPeriod = appealPeriod;
+        c.arbitrationTimeout = arbitrationTimeout;
+        c.maxImmediateBps = maxImmediateBps;
+        c.nativeProjectImplementation = nativeProjectImplementation;
+        c.erc20ProjectImplementation = erc20ProjectImplementation;
+        c.numberOfProjects = deployedProjects.length;
     }
 
     /// A user's earnings and spendings per token, without the role lists getUser returns: what the REP
@@ -242,13 +254,17 @@ contract Economy is IEconomy, Initializable {
         });
     }
 
+    /// `duration`: how long after signing the contractor has to declare the work done. It is the
+    /// author's to set when naming the contractor and arbiter, here or later with the project's
+    /// `setParties`; without both parties it is ignored.
     function createProject(
         string memory name,
         address contractor,
         address arbiter,
         string memory termsHash,
         string memory repo,
-        string memory description
+        string memory description,
+        uint duration
     ) public payable {
         require(nativeProjectImplementation != address(0), "Native implementation not set.");
         require(repTokenAddress != address(0) && IRepToken(repTokenAddress).balanceOf(msg.sender) >= projectThreshold, "Insufficient reputation to create a project");
@@ -260,10 +276,10 @@ contract Economy is IEconomy, Initializable {
         projectToken[clone] = NATIVE_CURRENCY;
 
         NativeProject(clone).initialize{value: msg.value}(
-            payable(address(this)), name, msg.sender, contractor, arbiter, 
-            termsHash, repo, timelockAddress, governorAddress
+            payable(address(this)), name, msg.sender, contractor, arbiter,
+            termsHash, repo, duration
         );
-        
+
         emit NewProject(clone, name, contractor, arbiter, termsHash, repo, description, address(0));
     }
 
@@ -274,7 +290,8 @@ contract Economy is IEconomy, Initializable {
         string memory termsHash,
         string memory repo,
         string memory description,
-        address tokenAddress
+        address tokenAddress,
+        uint duration
     ) public {
         require(erc20ProjectImplementation != address(0), "ERC20 implementation not set.");
         require(repTokenAddress != address(0) && IRepToken(repTokenAddress).balanceOf(msg.sender) >= projectThreshold, "Insufficient reputation to create a project");
@@ -287,7 +304,7 @@ contract Economy is IEconomy, Initializable {
 
         ERC20Project(clone).initialize(
             payable(address(this)), tokenAddress, name, msg.sender, contractor, arbiter,
-            termsHash, repo, timelockAddress, governorAddress
+            termsHash, repo, duration
         );
 
         emit NewProject(clone, name, contractor, arbiter, termsHash, repo, description, tokenAddress);
@@ -390,10 +407,16 @@ contract Economy is IEconomy, Initializable {
         emit CoolingOffPeriodSet(newPeriod);
     }
 
-    function setBackersVoteQuorum(uint newQuorumBps) external onlyGovernance {
-        require(newQuorumBps >= 5000 && newQuorumBps <= 9900, "Quorum must be between 50% and 99%");
-        backersVoteQuorumBps = newQuorumBps;
-        emit BackersVoteQuorumSet(newQuorumBps);
+    function setDisputeWindow(uint newPeriod) external onlyGovernance {
+        require(newPeriod > 0 && newPeriod <= MAX_PERIOD, "Period out of range");
+        disputeWindow = newPeriod;
+        emit DisputeWindowSet(newPeriod);
+    }
+
+    function setContestWindow(uint newPeriod) external onlyGovernance {
+        require(newPeriod > 0 && newPeriod <= MAX_PERIOD, "Period out of range");
+        contestWindow = newPeriod;
+        emit ContestWindowSet(newPeriod);
     }
 
     function setProjectThreshold(uint newThreshold) external onlyGovernance {
@@ -407,7 +430,6 @@ contract Economy is IEconomy, Initializable {
         emit AppealPeriodSet(newPeriod);
     }
 
-    // Applies to disputes that start afterwards
     function setArbitrationTimeout(uint newTimeout) external onlyGovernance {
         require(newTimeout <= MAX_PERIOD, "Period too long");
         arbitrationTimeout = newTimeout;

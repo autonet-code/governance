@@ -10,9 +10,8 @@ Implemented in `contracts/NativeProject.sol` and `contracts/ERC20Project.sol`; t
 |------|-----------|
 | Cap | Each contribution's `immediateBps <= economy.maxImmediateBps()`. Default 2000 (20%), DAO-settable up to 5000 (50%) via `setMaxImmediateBps` |
 | Fees | The immediate payout goes through the same fee path as escrow: platform fee to the Registry, author fee to the author, net to the contractor |
-| Voting | Release/dispute weight is the backer's locked amount only. A backer with nothing locked cannot vote |
-| Quorum base | `totalLocked` (immediate funds are excluded) |
-| Arbitration fee base | `totalLocked * arbitrationFeeBps / 10000`, computed at signing |
+| Disputes | A backer can dispute only their locked amount. A backer with nothing locked cannot dispute |
+| Arbiter fee base | The disputed locked amount: a backer's deposit is `locked * arbitrationFeeBps / 10000` |
 | Before signing | Withdrawals return the full contribution, immediate included |
 | DAO veto before signing | Backers get the immediate portion back too |
 | After signing | Immediate funds are gone for good; no outcome claws them back |
@@ -47,21 +46,22 @@ uint public immediateReleased;  // set to totalImmediate at signing; 0 means nev
 
 `immediate = amount * immediateBps / 10000`, `locked = amount - immediate`.
 
-At `signContract()`: the arbitration fee is fixed from `totalLocked`, the contractor stakes half, `immediateReleased = totalImmediate`, and `totalImmediate` is paid out through `_payWithFees`. `ImmediateFundsReleased(contractor, net)` reports the contractor's net.
+At `signContract()`: `immediateReleased = totalImmediate`, and `totalImmediate` is paid out through `_payWithFees`. The contractor puts nothing down. `ImmediateFundsReleased(contractor, net)` reports the contractor's net.
 
 ## After close
 
-A closed project only distributes locked funds. `percent` (arbiter or DAO ruling) applies to the locked pool, not to the original total, so immediate funds are not counted against the contractor's share:
+A closed project only distributes locked funds. Only the locked part of a contribution can be disputed, and `percent` (arbiter or DAO ruling) applies to the disputed locked shares, not to the original total, so immediate funds are not counted against the contractor's share:
 
 ```
-no arbitration:   backer exit = locked * (100 - disputeResolution) / 100
-                  (+ immediate, if the contract was never signed)
-arbitration:      pool = totalLocked - (arbitrationFee - arbitrationFee / 2)
-                  contractor = pool * percent / 100
-                  backer exit = pool * (100 - percent) / 100 * locked / totalLocked
+cancelled, expired or vetoed before the dispute window closed:
+                  backer exit = locked   (+ immediate, if the contract was never signed)
+share not disputed:
+                  backer exit = 0        (the locked share is the contractor's)
+share disputed:   backer exit = locked * (100 - percent) / 100
+                  (percent is 0 when the contractor doesn't contest or the arbiter doesn't rule in time)
 ```
 
-What the backer spent, `spentBy(backer) = total - exit`, includes the immediate portion whenever the contract was signed. That is the basis for the backer's REP (see [economy.md](economy.md#reputation)).
+What the backer spent, `spentBy(backer)`, includes the immediate portion whenever the contract was signed. That is the basis for the backer's REP (see [economy.md](economy.md#reputation)).
 
 ## Example
 
@@ -70,17 +70,17 @@ Backer A gives 6,000 at 20% immediate, backer B gives 4,000 at 0%. Platform and 
 | | A | B | Total |
 |---|---|---|---|
 | Immediate | 1,200 | 0 | 1,200 |
-| Locked (vote weight) | 4,800 | 4,000 | 8,800 |
+| Locked (what each can dispute) | 4,800 | 4,000 | 8,800 |
 
-At signing the contractor stakes 440 and receives 1,200 - 12 platform - 11.88 author = 1,176.12.
+At signing the contractor receives 1,200 - 12 platform - 11.88 author = 1,176.12.
 
-If arbitration ends at 50%: pool = 8,800 - 440 = 8,360. Contractor gross 4,180. A gets 4,180 * 4,800 / 8,800 = 2,280; B gets 1,900. A spent 3,720, B spent 2,100.
+The contractor declares the work done. A disputes (deposit 480) and B doesn't: B's 4,000 is the contractor's when the window closes. The contractor contests (deposit 480) and arbitration ends at 50%: the contractor gets 2,400 of A's share and 240 of the deposit back; A gets 2,400 and 240 back. A spent 1,200 + 2,400 + 240 = 3,840, B spent 4,000.
 
 ## Risks and mitigations
 
 | Risk | Mitigation |
 |------|-----------|
 | Contractor takes the advance and disappears | Backer chose the exposure; cap bounds it; a veto proposal registered during cooling-off holds signing until decided (see [economy.md](economy.md#dao-proposal-holds)) |
-| Contractor's sock puppet funds at high immediate % to control the vote | Immediate funds carry no vote |
+| Contractor's sock puppet funds the project to control the outcome | There is no vote: each backer decides for their own locked share, so a sock puppet decides only for its own money |
 | REP farming via immediate release plus `reimburse()` | Every REP-earning payout pays the platform fee (floor 1%), so each REP minted costs the farmer at least that fee in the treasury (`test/security.test.js`) |
 | Arbitration leaves the contractor over-advanced | Accepted: the ruling splits only the locked pool; the advance is the backer's sunk risk |
