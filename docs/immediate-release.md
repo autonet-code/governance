@@ -9,7 +9,8 @@ Implemented in `contracts/NativeProject.sol` and `contracts/ERC20Project.sol`; t
 | Rule | Behaviour |
 |------|-----------|
 | Cap | Each contribution's `immediateBps <= economy.maxImmediateBps()`. Default 2000 (20%), DAO-settable up to 5000 (50%) via `setMaxImmediateBps` |
-| Fees | The immediate payout goes through the same fee path as escrow: platform fee to the Registry, author fee to the author, net to the contractor |
+| Fees | The immediate payout pays no platform fee. The author's fee is paid on the whole amount, and the rest goes to the contractor |
+| Reputation | None. An advance is paid before any work and outside the dispute window, so it earns the contractor, the author and the backer no REP |
 | Disputes | A backer can dispute only their locked amount. A backer with nothing locked cannot dispute |
 | Arbiter fee base | The disputed locked amount: a backer's deposit is `locked * arbitrationFeeBps / 10000` |
 | Before signing | Withdrawals return the full contribution, immediate included |
@@ -46,7 +47,7 @@ uint public immediateReleased;  // set to totalImmediate at signing; 0 means nev
 
 `immediate = amount * immediateBps / 10000`, `locked = amount - immediate`.
 
-At `signContract()`: `immediateReleased = totalImmediate`, and `totalImmediate` is paid out through `_payWithFees`. The contractor puts nothing down. `ImmediateFundsReleased(contractor, net)` reports the contractor's net.
+At `signContract()`: `immediateReleased = totalImmediate`, the author receives `totalImmediate * authorFeeBps / 10000` and the contractor the rest. Nothing goes to the treasury and nothing is written to the ledger. The contractor puts nothing down. `ImmediateFundsReleased(contractor, net)` reports the contractor's net.
 
 ## After close
 
@@ -61,7 +62,7 @@ share disputed:   backer exit = locked * (100 - percent) / 100
                   (percent is 0 when the contractor doesn't contest or the arbiter doesn't rule in time)
 ```
 
-What the backer spent, `spentBy(backer)`, includes the immediate portion whenever the contract was signed. That is the basis for the backer's REP (see [economy.md](economy.md#reputation)).
+What the backer spent, `spentBy(backer)`, never includes the immediate portion. That is the basis for the backer's REP (see [economy.md](economy.md#reputation)).
 
 ## Example
 
@@ -72,9 +73,9 @@ Backer A gives 6,000 at 20% immediate, backer B gives 4,000 at 0%. Platform and 
 | Immediate | 1,200 | 0 | 1,200 |
 | Locked (what each can dispute) | 4,800 | 4,000 | 8,800 |
 
-At signing the contractor receives 1,200 - 12 platform - 11.88 author = 1,176.12.
+At signing the contractor receives 1,200 - 12 author = 1,188.
 
-The contractor declares the work done. A disputes (deposit 480) and B doesn't: B's 4,000 is the contractor's when the window closes. The contractor contests (deposit 480) and arbitration ends at 50%: the contractor gets 2,400 of A's share and 240 of the deposit back; A gets 2,400 and 240 back. A spent 1,200 + 2,400 + 240 = 3,840, B spent 4,000.
+The contractor declares the work done. A disputes (deposit 480) and B doesn't: B's 4,000 is the contractor's when the window closes. The contractor contests (deposit 480) and arbitration ends at 50%: the contractor gets 2,400 of A's share and 240 of the deposit back; A gets 2,400 and 240 back. For REP, A spent 2,400 + 240 = 2,640 and B spent 4,000; A's 1,200 advance counts for nobody.
 
 ## Risks and mitigations
 
@@ -82,5 +83,5 @@ The contractor declares the work done. A disputes (deposit 480) and B doesn't: B
 |------|-----------|
 | Contractor takes the advance and disappears | Backer chose the exposure; cap bounds it; a veto proposal registered during cooling-off holds signing until decided (see [economy.md](economy.md#dao-proposal-holds)) |
 | Contractor's sock puppet funds the project to control the outcome | There is no vote: each backer decides for their own locked share, so a sock puppet decides only for its own money |
-| REP farming via immediate release plus `reimburse()` | Every REP-earning payout pays the platform fee (floor 1%), so each REP minted costs the farmer at least that fee in the treasury (`test/security.test.js`) |
+| REP farming via immediate release plus `reimburse()` | The immediate portion earns no REP (and pays no platform fee), so the cycle mints nothing. REP comes only from locked shares, which wait a dispute window where a veto can stop them (`test/security.test.js`) |
 | Arbitration leaves the contractor over-advanced | Accepted: the ruling splits only the locked pool; the advance is the backer's sunk risk |

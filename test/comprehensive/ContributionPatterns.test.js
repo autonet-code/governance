@@ -32,6 +32,9 @@ describe("Contribution Pattern Tests", function () {
     const authorFee = (x) => (x - platformFee(x)) * AUTHOR_FEE_BPS / 10000n;
     // What the contractor receives of a payout of x
     const net = (x) => x - platformFee(x) - authorFee(x);
+    // What the contractor receives of the immediate portions at signing: no platform fee is taken on
+    // them, and the author's fee is computed on the whole amount
+    const advance = (x) => x - x * AUTHOR_FEE_BPS / 10000n;
     // What a backer puts down to dispute a locked share
     const deposit = (locked) => locked * ARBITRATION_FEE_BPS / 10000n;
     const immediateOf = (amount, bps) => amount * bps / 10000n;
@@ -64,9 +67,10 @@ describe("Contribution Pattern Tests", function () {
     // What the backer receives from their withdrawal
     const withdraw = (project, backer) => P.gained(project, backer, () => project.connect(backer).withdrawAsContributor());
 
-    // The contractor signs without putting anything down and is paid the immediate portions, less the fees
+    // The contractor signs without putting anything down and is paid the immediate portions, less the
+    // author's fee. The platform takes no fee on them.
     async function signFor(project, immediate) {
-        expect(await P.gained(project, contractor, () => P.sign(project, contractor))).to.equal(net(immediate));
+        expect(await P.gained(project, contractor, () => P.sign(project, contractor))).to.equal(advance(immediate));
         expect(await project.stage()).to.equal(Stage.Ongoing);
     }
 
@@ -339,11 +343,12 @@ describe("Contribution Pattern Tests", function () {
             expect(await project.totalLocked()).to.equal(E(800));
             expect(await project.totalImmediate()).to.equal(E(200));
 
-            // 200 at signing and the 800 the ruling gives: the backer gets nothing back, deposit included
+            // 200 at signing and the 800 the ruling gives: the backer gets nothing back, deposit included.
+            // The 200 advanced at signing does not count as spending, the locked 800 and the deposit do.
             await signFor(project, E(200));
             await settleByRuling(project, [[backer1, E(800)]], 100n);
 
-            expect(await project.spentBy(backer1.address)).to.equal(E(1000) + deposit(E(800)));
+            expect(await project.spentBy(backer1.address)).to.equal(E(800) + deposit(E(800)));
             expect(await held(project)).to.equal(0n);
         });
 

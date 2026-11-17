@@ -28,6 +28,9 @@ describe("Comprehensive Contribution & Withdrawal Tests", function () {
     const authorFee = (x) => ((x - platformFee(x)) * AUTHOR_FEE_BPS) / 10000n;
     // What the contractor receives of a payout of x
     const net = (x) => x - platformFee(x) - authorFee(x);
+    // What the contractor receives of the immediate portions at signing: no platform fee is taken on
+    // them, and the author's fee is computed on the whole amount
+    const advance = (x) => x - (x * AUTHOR_FEE_BPS) / 10000n;
     // What a backer puts down to dispute a locked share
     const deposit = (locked) => (locked * ARBITRATION_FEE_BPS) / 10000n;
     // A ruling of `percent` divides a disputed share or a deposit between the two sides
@@ -235,10 +238,11 @@ describe("Comprehensive Contribution & Withdrawal Tests", function () {
             await project.connect(backer1).sendFunds(contrib1);
             await project.connect(backer1).sendFundsWithImmediate(contrib2, 2000n);
 
-            // Sign contract: the contractor puts nothing down and is paid the immediate part less fees
+            // Sign contract: the contractor puts nothing down and is paid the immediate part less the
+            // author fee. No platform fee is taken on it.
             const contractorBefore = await testToken.balanceOf(contractor.address);
             await P.sign(project, contractor);
-            expect((await testToken.balanceOf(contractor.address)) - contractorBefore).to.equal(net(totalImmediate));
+            expect((await testToken.balanceOf(contractor.address)) - contractorBefore).to.equal(advance(totalImmediate));
 
             // Immediate released to contractor
             expect(await project.immediateReleased()).to.equal(totalImmediate);
@@ -254,8 +258,8 @@ describe("Comprehensive Contribution & Withdrawal Tests", function () {
 
             // Should get full locked amount back (reimburse = 0% to contractor)
             expect(balanceAfter - balanceBefore).to.equal(totalLocked);
-            // The immediate part is what the backer spent
-            expect(await project.spentBy(backer1.address)).to.equal(totalImmediate);
+            // The locked part came back in full and the immediate part is not counted: nothing spent
+            expect(await project.spentBy(backer1.address)).to.equal(0n);
 
             // Zero balance
             expect(await testToken.balanceOf(await project.getAddress())).to.equal(0);
@@ -479,7 +483,8 @@ describe("Comprehensive Contribution & Withdrawal Tests", function () {
             expect(await P.gained(project, contractor, () => project.connect(contractor).withdrawAsContractor()))
                 .to.equal(net(totalLocked));
             expect(await P.gained(project, backer1, () => project.connect(backer1).withdrawAsContributor())).to.equal(0n);
-            expect(await project.spentBy(backer1.address)).to.equal(contrib1 + contrib2);
+            // The backer spent the locked total: the immediate 80 paid at signing is not counted
+            expect(await project.spentBy(backer1.address)).to.equal(totalLocked);
             expect(await held(project)).to.equal(0n);
         });
     });
@@ -520,8 +525,8 @@ describe("Comprehensive Contribution & Withdrawal Tests", function () {
             await project.connect(backer1).sendFunds({ value: contrib1 });
             await project.connect(backer1).sendFundsWithImmediate(2000, { value: contrib2 });
 
-            // Sign: nothing down, and the immediate part is paid
-            expect(await P.gained(project, contractor, () => P.sign(project, contractor))).to.equal(net(immediate2));
+            // Sign: nothing down, and the immediate part is paid less the author fee only
+            expect(await P.gained(project, contractor, () => P.sign(project, contractor))).to.equal(advance(immediate2));
 
             // Dispute and arbitrate
             await P.toDispute(project, contractor, [backer1]);

@@ -27,6 +27,9 @@ describe("Edge Case Tests", function () {
     const authorFee = (x) => (x - platformFee(x)) * AUTHOR_FEE_BPS / 10000n;
     // What the contractor receives of a payout of x
     const net = (x) => x - platformFee(x) - authorFee(x);
+    // What the contractor receives of the immediate portions at signing: no platform fee is taken on
+    // them, and the author's fee is computed on the whole amount
+    const advance = (x) => x - x * AUTHOR_FEE_BPS / 10000n;
     // What a backer puts down to dispute a locked share
     const deposit = (locked) => locked * ARBITRATION_FEE_BPS / 10000n;
     const sum = (xs) => xs.reduce((a, b) => a + b, 0n);
@@ -63,9 +66,10 @@ describe("Edge Case Tests", function () {
     // What the backer receives from their withdrawal
     const withdraw = (project, backer) => P.gained(project, backer, () => project.connect(backer).withdrawAsContributor());
 
-    // The contractor signs without putting anything down and is paid the immediate portions, less the fees
+    // The contractor signs without putting anything down and is paid the immediate portions, less the
+    // author's fee. The platform takes no fee on them.
     async function signFor(project, immediate) {
-        expect(await P.gained(project, contractor, () => P.sign(project, contractor))).to.equal(net(immediate));
+        expect(await P.gained(project, contractor, () => P.sign(project, contractor))).to.equal(advance(immediate));
         expect(await project.stage()).to.equal(Stage.Ongoing);
     }
 
@@ -344,10 +348,10 @@ describe("Edge Case Tests", function () {
             expect(await project.depositOf(backer2.address)).to.equal(E(8));
 
             // The contractor concedes: backer2 gets the locked 800 and the deposit back. The 200 paid
-            // at signing was never in dispute and stays spent.
+            // at signing was never in dispute and does not count as spending, so nothing is spent.
             await time.increaseTo((await project.contestDeadline()) + 1n);
             expect(await withdraw(project, backer2)).to.equal(E(800) + E(8));
-            expect(await project.spentBy(backer2.address)).to.equal(E(200));
+            expect(await project.spentBy(backer2.address)).to.equal(0n);
             expect(await withdraw(project, backer1)).to.equal(E(1000) + E(10));
             expect(await project.spentBy(backer1.address)).to.equal(0n);
             expect(await held(project)).to.equal(0n);

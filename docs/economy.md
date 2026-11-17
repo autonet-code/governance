@@ -62,7 +62,7 @@ If the contractor and arbiter are both passed to `createProject`, the project st
 | `setParties(contractor, arbiter, termsHash, duration)` | Author | Open | Sets parties, fixes the project's [terms](#terms), starts cooling-off, moves to Pending |
 | `sendFunds` / `sendFundsWithImmediate(bps)` | Anyone | Open, Pending | Adds funds; `bps <= maxImmediateBps` is paid out at signing (see [immediate-release.md](immediate-release.md)). Native: `msg.value`, also plain transfers via `receive()`. ERC20: `(amount)` / `(amount, bps)`, pulled with `safeTransferFrom` |
 | `withdrawAsContributor()` | Backer | Open, Pending | Full refund of everything contributed |
-| `signContract()` | Contractor | Pending, after cooling-off, `projectValue > 0`, not held by a DAO proposal | Sets `deadline = now + duration`, pays out the immediate portion, moves to Ongoing. The contractor puts nothing down |
+| `signContract()` | Contractor | Pending, after cooling-off, `projectValue > 0`, not held by a DAO proposal | Sets `deadline = now + duration`, pays out the immediate portion (no platform fee, no REP, the author's fee still), moves to Ongoing. The contractor puts nothing down |
 | `declareDone()` | Contractor | Ongoing, until `deadline` | Opens the dispute window (`reviewEnds = now + disputeWindow`), moves to Review |
 | `reimburse()` | Contractor | Ongoing | Closes with nothing to the contractor (backers get locked funds back) |
 | `closeExpired()` | Anyone | Ongoing, strictly after `deadline` | Closes with nothing to the contractor: the duration ended with no declaration. Emits `DurationExpired` |
@@ -165,7 +165,7 @@ Deposits go back in full to both sides, and an arbiter who had ruled is not paid
 
 ### Fee path
 
-Every payout that accrues reputation goes through `_payWithFees(payee, amount, withAuthorFee)`:
+Every payout that accrues reputation goes through `_payWithFees(payee, amount, withAuthorFee)`, and only those pay the platform fee: the fee is the price of reputation.
 
 ```
 platformFee = amount * platformFeeBps / 10000, rounded up -> Registry (treasury)
@@ -175,12 +175,12 @@ net         = amount - platformFee - authorFee           -> payee
 
 | Payout | Platform fee | Author fee | REP accrues to |
 |--------|--------------|------------|----------------|
-| Immediate release at signing | yes | yes | contractor (net), author (fee) |
+| Immediate release at signing | no | yes, on the whole amount | none |
 | Escrow release (`withdrawAsContractor`) | yes | yes | contractor (net), author (fee) |
 | Arbiter fee to arbiter | yes | no | arbiter (net) |
 | Backer refunds, deposits returned, a fee the DAO ruled for | no | no | none |
 
-The platform fee floor is `MIN_PLATFORM_FEE_BPS = 100` (1%), ceiling 50%. The fee rounds up, so no payout is too small to pay one. Since every REP-earning payout pays it, the floor is the minimum price of REP and makes wash trading (fund yourself, declare and be paid) cost real money (`test/security.test.js`). It also takes time: a project that pays its own backer can't close before the dispute window has passed. Platform fees are sent straight to the Registry; `Economy.withdrawNative()` / `withdrawTokens()` (Timelock only) just sweep anything sent to the Economy itself into the Registry.
+The platform fee floor is `MIN_PLATFORM_FEE_BPS = 100` (1%), ceiling 50%. The fee rounds up, so no payout is too small to pay one. Since every REP-earning payout pays it, the floor is the minimum price of REP and makes wash trading (fund yourself, declare and be paid) cost real money (`test/security.test.js`). It also takes time: a project that pays its own backer can't close before the dispute window has passed, and during that window any member can propose a veto, which holds the payout. The immediate portion is the one payment that skips the window, so it earns nobody reputation: funding, signing and giving the work up mints nothing. Platform fees are sent straight to the Registry; `Economy.withdrawNative()` / `withdrawTokens()` (Timelock only) just sweep anything sent to the Economy itself into the Registry.
 
 ### Outcomes for locked funds
 
@@ -202,7 +202,7 @@ On a veto the platform fee (kept as `vetoFeeBps`) is taken from every backer's r
 
 10,000 contributed by one backer, 20% immediate, `arbitrationFeeBps = 1000`, platform and author fees 1%.
 
-At signing: locked 8,000; the contractor puts nothing down. Immediate 2,000 pays 20 platform fee, 19.80 author fee, 1,960.20 to the contractor. The contractor then declares the work done.
+At signing: locked 8,000; the contractor puts nothing down. Immediate 2,000 pays no platform fee, 20 author fee, 1,980 to the contractor, and earns nobody REP. The contractor then declares the work done.
 
 | | Backer stays silent | Backer disputes, contractor doesn't contest | Backer disputes, contractor contests, ruling 60% |
 |---|---|---|---|
@@ -215,18 +215,18 @@ At signing: locked 8,000; the contractor puts nothing down. Immediate 2,000 pays
 | Arbiter | 0 | 0 | 800 - 8 platform fee = 792 |
 | Backer gets back | 0 | 8,000 + 800 | 8,000 * 40% + 800 * 40% = 3,520 |
 | Contractor's deposit back | n/a | n/a | 800 * 60% = 480 |
-| Backer spending (REP basis) | 10,000 | 2,000 | 2,000 + 4,800 + 480 = 7,280 |
+| Backer spending (REP basis) | 8,000 | 0 | 4,800 + 480 = 5,280 |
 
 ## Reputation
 
 The Economy keeps the ledger; `EconomyRepClaim` mints REP from it as a RepToken minter (granted on attach, revoked on detach).
 
-- Earnings: each project calls `economy.updateEarnings(payee, net, token)` for the contractor's net, the author fee, and the arbiter's net. Token is `NATIVE_CURRENCY` (`0xEeee...EEeE`) for native projects.
-- Spending: projects call `registerBacker(backer)` on a backer's first contribution, which adds the project to `projectsAsBacker[backer]` once. `projectToken[project]` records its payment token. Each project exposes `spentBy(backer)`: the contribution that didn't come back plus the deposit that didn't, once the backer's share is settled (0 before). For a backer who didn't dispute that is when the dispute window closes; for one who did, when the project closes. `Economy.getUser()` sums `spentBy` over all backed projects per token, so spending accrues without the backer withdrawing, and withdrawing (`contributorSettled`) does not double count. A backer who withdraws before signing spends 0.
+- Earnings: each project calls `economy.updateEarnings(payee, net, token)` for the contractor's net, the author fee, and the arbiter's net, on every payout except the immediate portions at signing. Token is `NATIVE_CURRENCY` (`0xEeee...EEeE`) for native projects.
+- Spending: projects call `registerBacker(backer)` on a backer's first contribution, which adds the project to `projectsAsBacker[backer]` once. `projectToken[project]` records its payment token. Each project exposes `spentBy(backer)`: the locked share that didn't come back plus the deposit that didn't (and what a veto kept of a refund), once the backer's share is settled (0 before). An immediate portion paid at signing is not spending. For a backer who didn't dispute that is when the dispute window closes; for one who did, when the project closes. `Economy.getUser()` sums `spentBy` over all backed projects per token, so spending accrues without the backer withdrawing, and withdrawing (`contributorSettled`) does not double count. A backer who withdraws before signing spends 0.
 - The legacy `updateSpendings` callback and `spendings` mapping remain and are included in `getUser()`, but current projects do not call them.
 - Claiming: `EconomyRepClaim.claim()` reads the caller's earnings per token (`earningsOf`, so no number of projects naming someone can make their claim unaffordable) and their spending project by project (`backedSpendings`), and mints `amount * parity / 1e18` for each unclaimed delta, where parity is the Registry value `jurisdiction.economy.parity.<lowercase token address>` (constitutional to change; the vault reads its own `jurisdiction.parity.<token>`). No parity set means no REP for that token. Watermarks are `claimedEarnings[user][token]` and `claimedOnProject[user][project]` on the claim contract, so each earning and spending counts once per Economy (`claimedSpendings[user][token]` totals the spending claimed per token); `claimable(user)` previews. Every backed project is read on each claim, so a member who backed more projects than one transaction can read claims with `claimRange(start, count)` over `Economy.backedCount(user)` (`claimableRange` previews); earnings are counted with every claim. Emits `ReputationClaimedFromEconomy(user, amount)`. See [registry-settings.md](registry-settings.md).
 
-What a backer spends includes immediate funds paid out and the part of their deposit a ruling took; refunds are excluded.
+What a backer spends includes the part of their deposit a ruling took; refunds and immediate portions are excluded. All REP from projects therefore waits a dispute window.
 
 ## Economy contract
 

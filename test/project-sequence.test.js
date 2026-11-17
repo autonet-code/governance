@@ -549,12 +549,42 @@ for (const kind of ["native", "ERC20"]) {
             it("are paid at signing and are outside any dispute", async function () {
                 const p = await create();
                 await P.fund(p, b1, E(100), 2000); // 20 immediate, 80 locked
-                expect(await P.gained(p, contractor, () => P.sign(p, contractor))).to.equal(net(E(20)));
+                expect(await P.gained(p, contractor, () => P.sign(p, contractor))).to.equal(E(20) - E(20) * AUTHOR / 10000n);
                 await p.connect(contractor).declareDone();
                 await expect(P.dispute(p, b1)).to.emit(p, "ShareDisputed").withArgs(b1.address, E(80), deposit(E(80)));
                 await time.increaseTo((await p.contestDeadline()) + 1n);
                 expect(await P.gained(p, b1, () => p.connect(b1).withdrawAsContributor())).to.equal(E(80) + deposit(E(80)));
-                expect(await p.spentBy(b1.address)).to.equal(E(20));
+            });
+
+            it("pay the author's fee but no platform fee, and earn nobody reputation", async function () {
+                const p = await create();
+                await P.fund(p, b1, E(100), 2000);
+                const treasuryBefore = await P.balanceOf(p, registry);
+                const authorGain = await P.gained(p, author, () => P.sign(p, contractor), false);
+                expect(authorGain).to.equal(E(20) * AUTHOR / 10000n);
+                expect(await P.balanceOf(p, registry)).to.equal(treasuryBefore);
+                for (const who of [contractor, author]) {
+                    expect((await economy.ledgerOf(who.address)).earnedAmounts.length).to.equal(0);
+                }
+                // When the work is paid for, the backer has spent the locked 80, not the 100
+                await P.release(p, contractor);
+                expect(await p.spentBy(b1.address)).to.equal(E(80));
+            });
+
+            it("funding, signing and giving the work up mints no reputation and pays no fee", async function () {
+                // One member in every role, turning the same money over
+                const p = await P.createProject(economy, { author: contractor, contractor, arbiter: contractor, token });
+                await P.fund(p, contractor, E(100), 2000);
+                const before = await P.balanceOf(p, contractor);
+                const treasuryBefore = await P.balanceOf(p, registry);
+                await P.sign(p, contractor);
+                await p.connect(contractor).reimburse();
+                await p.connect(contractor).withdrawAsContributor();
+                expect(await p.spentBy(contractor.address)).to.equal(0n);
+                const ledger = await economy.ledgerOf(contractor.address);
+                expect([ledger.earnedAmounts.length, ledger.spentAmounts.length]).to.deep.equal([0, 0]);
+                expect(await P.balanceOf(p, registry)).to.equal(treasuryBefore);
+                if (token) expect(await P.balanceOf(p, contractor)).to.equal(before + E(100)); // all of it back
             });
         });
 

@@ -21,6 +21,8 @@ const { Stage } = P;
  *   X% of their deposit back
  * - Each disputing backer gets (100 - X)% of their share and of their deposit back
  * - The arbiter gets the arbiter fee less the platform fee
+ * - The immediate portions are paid at signing less the author fee only: no platform fee, and they
+ *   are not counted as the backer's spending
  * - Every division rounds down
  */
 describe("Arbitration Fund Accounting", function () {
@@ -37,6 +39,9 @@ describe("Arbitration Fund Accounting", function () {
     const authorFee = (x) => ((x - platformFee(x)) * AUTHOR_FEE_BPS) / 10000n;
     // What the contractor receives of a payout of x
     const net = (x) => x - platformFee(x) - authorFee(x);
+    // What the contractor receives of the immediate portions at signing: no platform fee is taken on
+    // them, and the author's fee is computed on the whole amount
+    const advance = (x) => x - (x * AUTHOR_FEE_BPS) / 10000n;
     // What a backer puts down to dispute a locked share
     const deposit = (locked) => (locked * ARBITRATION_FEE_BPS) / 10000n;
     // A ruling of `percent` divides a disputed share or a deposit between the two sides
@@ -238,11 +243,11 @@ describe("Arbitration Fund Accounting", function () {
 
             await P.fund(project, backer1, fundingAmount, immediateBps);
 
-            // Sign: the immediate part is released here, taxed like any other payout
+            // Sign: the immediate part is released here. It pays no platform fee, and the author fee
+            // is computed on the whole of it
             await P.sign(project, contractor);
-            const immediatePlatformFee = (immediateAmount * PLATFORM_FEE_BPS) / 10000n;
-            const immediateAuthorFee = ((immediateAmount - immediatePlatformFee) * AUTHOR_FEE_BPS) / 10000n;
-            const immediateNet = immediateAmount - immediatePlatformFee - immediateAuthorFee;
+            const immediateAuthorFee = (immediateAmount * AUTHOR_FEE_BPS) / 10000n; // 5
+            const immediateNet = immediateAmount - immediateAuthorFee; // 95
             expect((await testToken.balanceOf(contractor.address)) - contractorBefore).to.equal(immediateNet);
 
             await P.toDispute(project, contractor, [backer1]);
@@ -272,9 +277,10 @@ describe("Arbitration Fund Accounting", function () {
                 .to.equal(fundingAmount - backerRefund + arbitrationFee - backerDepositBack);
             expect((await testToken.balanceOf(arbiter.address)) - arbiterBefore)
                 .to.equal(arbitrationFee - (arbitrationFee * PLATFORM_FEE_BPS) / 10000n);
-            // What the backer spent: the immediate part, the 90% of the share and the 90% of the deposit
+            // What the backer spent: the 90% of the share and the 90% of the deposit. The immediate
+            // part is not counted
             expect(await project.spentBy(backer1.address))
-                .to.equal(fundingAmount - backerRefund + arbitrationFee - backerDepositBack);
+                .to.equal(totalLocked - backerRefund + arbitrationFee - backerDepositBack);
 
             expect(await held(project)).to.equal(0n);
         });
@@ -369,9 +375,10 @@ describe("Arbitration Fund Accounting", function () {
             expect(backer1Before - (await testToken.balanceOf(backer1.address))).to.equal(funding1 + deposit1 - backer1Back);
             expect(backer2Before - (await testToken.balanceOf(backer2.address))).to.equal(funding2 + deposit2 - backer2Back);
 
-            // The contractor: both immediate parts at signing, 40% of the locked total, 40% of the deposit back
+            // The contractor: both immediate parts at signing (less the author fee only), 40% of the
+            // locked total, 40% of the deposit back
             expect((await testToken.balanceOf(contractor.address)) - contractorBefore).to.equal(
-                net(immediate1 + immediate2) + net((totalLocked * 40n) / 100n) - arbitrationFee + (arbitrationFee * 40n) / 100n);
+                advance(immediate1 + immediate2) + net((totalLocked * 40n) / 100n) - arbitrationFee + (arbitrationFee * 40n) / 100n);
 
             expect(await held(project)).to.equal(0n);
         });
@@ -528,7 +535,7 @@ describe("Arbitration Fund Accounting", function () {
             await P.fund(project, backer1, funding1, 1500);
             await P.fund(project, backer2, funding2);
             const treasuryBefore = await ethers.provider.getBalance(registry.address);
-            expect(await P.gained(project, contractor, () => P.sign(project, contractor))).to.equal(net(immediate1));
+            expect(await P.gained(project, contractor, () => P.sign(project, contractor))).to.equal(advance(immediate1));
 
             await P.toDispute(project, contractor, [backer1, backer2]);
             expect(await project.arbitrationFee()).to.equal(fee);
@@ -549,8 +556,9 @@ describe("Arbitration Fund Accounting", function () {
                 .to.equal(toBacker(locked1, percent) + toBacker(deposit(locked1), percent));
             expect(await P.gained(project, backer2, () => project.connect(backer2).withdrawAsContributor()))
                 .to.equal(toBacker(locked2, percent) + toBacker(deposit(locked2), percent));
+            // The treasury takes nothing on the immediate part paid at signing
             expect((await ethers.provider.getBalance(registry.address)) - treasuryBefore)
-                .to.equal(platformFee(immediate1) + platformFee(fee) + platformFee(toContractor(disputed, percent)));
+                .to.equal(platformFee(fee) + platformFee(toContractor(disputed, percent)));
 
             // What stays behind is what the divisions rounded away: a few wei
             const left = dust([locked1, locked2], percent);

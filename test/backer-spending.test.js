@@ -48,14 +48,16 @@ describe("Backer spending", function () {
         await project.connect(contractor).declareDone();
         expect(await spentNative(backer.address)).to.equal(0n); // the backer can still dispute their share
 
-        // Nobody disputed: the window's close gives the contractor the whole contribution
+        // Nobody disputed: the window's close gives the contractor the locked 8. The 2 advanced at
+        // signing earn no reputation, so they are not spending
         await P.passReview(project);
         await project.connect(contractor).closeReview();
         expect(await project.stage()).to.equal(P.Stage.Closed);
-        expect(await spentNative(backer.address)).to.equal(amount);
+        const locked = amount * 8000n / 10000n;
+        expect(await spentNative(backer.address)).to.equal(locked);
 
         await claim.connect(backer).claim();
-        expect(await repToken.balanceOf(backer.address)).to.equal(amount);
+        expect(await repToken.balanceOf(backer.address)).to.equal(locked);
     });
 
     it("does not double count when the backer also withdraws", async function () {
@@ -70,19 +72,19 @@ describe("Backer spending", function () {
         await expect(project.connect(backer).withdrawAsContributor()).to.be.revertedWith("Already withdrawn.");
     });
 
-    it("counts only the immediate portion when the contractor reimburses", async function () {
+    it("counts nothing when the contractor reimburses, the immediate portion included", async function () {
         const project = await createProject();
         await project.connect(backer).sendFundsWithImmediate(2000, { value: ethers.parseEther("10") });
         await P.sign(project, contractor);
         await project.connect(contractor).reimburse();
 
-        expect(await spentNative(backer.address)).to.equal(ethers.parseEther("2"));
+        expect(await spentNative(backer.address)).to.equal(0n);
         const before = await ethers.provider.getBalance(backer.address);
         const tx = await project.connect(backer).withdrawAsContributor();
         const r = await tx.wait();
         const after = await ethers.provider.getBalance(backer.address);
         expect(after - before + r.gasUsed * r.gasPrice).to.equal(ethers.parseEther("8"));
-        expect(await spentNative(backer.address)).to.equal(ethers.parseEther("2"));
+        expect(await spentNative(backer.address)).to.equal(0n); // the 2 advanced are gone, and earn no reputation
     });
 
     it("refunds the immediate portion when the DAO vetoes before signing", async function () {

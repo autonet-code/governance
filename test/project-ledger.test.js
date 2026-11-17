@@ -8,7 +8,8 @@ const E = (n) => ethers.parseEther(String(n));
 
 // The reputation ledger against the money that really moved, on every path a project can take: a
 // backer's spending is exactly what they are out of pocket and never goes down once reported, the
-// earnings recorded are exactly what each payee received, and nothing is created.
+// earnings recorded are exactly what each payee received, and nothing is created. The immediate
+// portions paid at signing are the one payment outside the ledger: they earn nobody reputation.
 describe("Project ledger against real money", function () {
     let f, economy, token, timelock, registry, author, contractor, arbiter, b1, b2, b3;
     let p, last, start, everyone, backers;
@@ -53,13 +54,21 @@ describe("Project ledger against real money", function () {
         const t = await token.getAddress();
         const delta = {};
         for (const s of everyone) delta[s.address] = (await token.balanceOf(s.address)) - start[s.address];
-        // A backer's spending is exactly what they are out of pocket
-        for (const b of backers) expect(await p.spentBy(b.address), "spending != loss").to.equal(-delta[b.address]);
-        // Earnings are exactly what was received (the contractor also pays their part of the arbiter fee)
+        // The advance: what the immediate portions paid at signing, to the contractor and (the author's
+        // fee on it) to the author. It is outside the ledger on both sides.
+        const advanced = await p.immediateReleased();
+        const advanceToAuthor = advanced * (await p.terms()).authorFeeBps / 10000n;
+        // A backer's spending is exactly what they are out of pocket, less their own advance
+        for (const b of backers) {
+            const own = advanced > 0n ? (await p.contributions(b.address)).immediate : 0n;
+            expect(await p.spentBy(b.address), "spending != loss").to.equal(-delta[b.address] - own);
+        }
+        // Earnings are exactly what was received, less the advance (the contractor also pays their part
+        // of the arbiter fee)
         const cd = await p.contractorDeposit();
         const lost = (await p.feeCharged()) ? cd - cd * (await p.disputeResolution()) / 100n : 0n;
-        expect(await economy.earnings(contractor.address, t)).to.equal(delta[contractor.address] + lost);
-        expect(await economy.earnings(author.address, t)).to.equal(delta[author.address]);
+        expect(await economy.earnings(contractor.address, t)).to.equal(delta[contractor.address] + lost - (advanced - advanceToAuthor));
+        expect(await economy.earnings(author.address, t)).to.equal(delta[author.address] - advanceToAuthor);
         expect(await economy.earnings(arbiter.address, t)).to.equal(delta[arbiter.address]);
         // Nothing is created: what left the backers and the contractor went to payees, treasury or dust
         const held = await token.balanceOf(await p.getAddress());
@@ -110,7 +119,7 @@ describe("Project ledger against real money", function () {
     it("undisputed", async function () {
         await declared([]);
         await wait(await p.reviewEnds());
-        expect(await p.spentBy(b1.address)).to.equal(E(60)); // by the clock
+        expect(await p.spentBy(b1.address)).to.equal(E(48)); // by the clock: the locked 48 of b1's 60
         await step(() => p.closeReview());
         await settleAndCheck();
     });
@@ -196,7 +205,7 @@ describe("Project ledger against real money", function () {
         await declared([b2]);
         await wait(await p.reviewEnds());
         expect(await p.reviewSettled()).to.equal(false);
-        expect(await p.spentBy(b1.address)).to.equal(E(60)); // reported by the clock
+        expect(await p.spentBy(b1.address)).to.equal(E(48)); // reported by the clock
         await step(() => p.connect(timelock).daoVeto());
         await settleAndCheck();
     });

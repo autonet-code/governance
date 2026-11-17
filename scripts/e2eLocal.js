@@ -120,16 +120,17 @@ async function main() {
     // The USDC backer never withdraws: spending is read from the project once the window has closed
 
     // --- Checks ---
-    const nImm = fees(nAmount - nLocked), nRel = fees(nLocked);
-    const uImm = fees(uAmount - uLocked), uRel = fees(uLocked);
-    check("treasury native fees", await ethers.provider.getBalance(infra.registry), nImm.platform + nRel.platform);
-    check("treasury USDC fees", await usdc.balanceOf(infra.registry), uImm.platform + uRel.platform);
+    const nRel = fees(nLocked);
+    const uRel = fees(uLocked);
+    // The immediate portions pay no platform fee and earn no REP: only the locked shares do
+    check("treasury native fees", await ethers.provider.getBalance(infra.registry), nRel.platform);
+    check("treasury USDC fees", await usdc.balanceOf(infra.registry), uRel.platform);
 
     await (await repClaim.connect(contractor).claim()).wait();
     await (await repClaim.connect(backer).claim()).wait();
     // ETH at 1:1, USDC (6 decimals) at 2:1, both scaled to 18-decimal REP
-    const contractorRep = (nImm.net + nRel.net) + (uImm.net + uRel.net) * 2n * 10n ** 12n;
-    const backerRep = nAmount + uAmount * 2n * 10n ** 12n;
+    const contractorRep = nRel.net + uRel.net * 2n * 10n ** 12n;
+    const backerRep = nLocked + uLocked * 2n * 10n ** 12n;
     check("contractor REP", await repToken.balanceOf(contractor.address), contractorRep);
     check("backer REP", await repToken.balanceOf(backer.address), backerRep);
     console.log(`Contractor ${ethers.formatEther(contractorRep)} REP, backer ${ethers.formatEther(backerRep)} REP`);

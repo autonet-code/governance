@@ -283,11 +283,20 @@ abstract contract ProjectBase is Initializable {
         deadline = block.timestamp + terms.duration;
         emit ContractSigned(msg.sender);
 
-        // Release immediate funds to contractor (taxed like any other payout)
+        // The immediate portions go to the contractor now. They are an advance, paid before any work and
+        // outside the dispute window, so they earn nobody reputation, and pay no platform fee (the
+        // fee is the price of reputation): otherwise funding, signing and giving the work up would
+        // mint reputation at once, with no window in which the DAO could object. The author's fee
+        // is part of the project's terms and is paid on them as on every contractor payout.
         if (totalImmediate > 0) {
             immediateReleased = totalImmediate;
-            uint paid = _payContractor(totalImmediate);
-            emit ImmediateFundsReleased(contractor, paid);
+            uint authorFee = (totalImmediate * terms.authorFeeBps) / 10000;
+            if (authorFee > 0) {
+                _pay(author, authorFee);
+                emit AuthorPaid(author, authorFee);
+            }
+            _pay(contractor, totalImmediate - authorFee);
+            emit ImmediateFundsReleased(contractor, totalImmediate - authorFee);
         }
     }
 
@@ -573,8 +582,9 @@ abstract contract ProjectBase is Initializable {
 
     // ----- Payouts -----
 
-    // Every payout that accrues reputation pays the platform fee to the treasury first. The fee rounds
-    // up, so no payout is small enough to accrue reputation for nothing.
+    // Every payout that accrues reputation pays the platform fee to the treasury first, and only those
+    // do (the immediate portions paid at signing accrue none and pay none). The fee rounds up, so no
+    // payout is small enough to accrue reputation for nothing.
     // Returns the amount the payee actually received.
     function _payWithFees(address payee, uint amount, bool withAuthorFee) private returns (uint) {
         uint platformFee = (amount * terms.platformFeeBps + 9999) / 10000;
@@ -648,15 +658,19 @@ abstract contract ProjectBase is Initializable {
         return feeCharged ? (deposit * (100 - disputeResolution)) / 100 : deposit;
     }
 
-    /// What a backer spent on this project: their contribution and deposit, less what came back.
-    /// Zero until their share is settled, which for an undisputed share is when the dispute window
-    /// closes (by the clock, whether or not anyone has touched the project since).
+    /// What a backer spent on this project, for the reputation ledger: their locked share and their
+    /// deposit, less what came back (and what a veto kept of a refund). An immediate portion paid to
+    /// the contractor is not counted: it earns nobody reputation. Zero until the backer's share is
+    /// settled, which for an undisputed share is when the dispute window closes (by the clock,
+    /// whether or not anyone has touched the project since).
     function spentBy(address contributor) external view returns (uint) {
+        Contribution memory contrib = contributions[contributor];
         if (stage == Stage.Closed) {
-            return contributions[contributor].total - _contributionExit(contributor)
+            uint advanced = immediateReleased == 0 ? 0 : contrib.immediate;
+            return contrib.total - advanced - _contributionExit(contributor)
                 + depositOf[contributor] - _depositRefund(contributor);
         }
-        if ((reviewSettled || reviewOver()) && !disputing[contributor]) return contributions[contributor].total;
+        if ((reviewSettled || reviewOver()) && !disputing[contributor]) return contrib.locked;
         return 0;
     }
 

@@ -113,12 +113,12 @@ describe("Security", function () {
             await expect(economy.connect(timelock).setPlatformFee(99)).to.be.revertedWith("Platform fee out of range");
         });
 
-        it("wash trading via immediate release + reimburse pays the treasury for every REP minted", async function () {
-            // Alice is author, backer and arbiter; her second wallet is the contractor.
+        it("wash trading via immediate release + reimburse mints no REP at all", async function () {
+            // Alice is author, backer and arbiter; her second wallet is the contractor. The advance paid at
+            // signing is outside the dispute window, so it earns nobody reputation and pays no platform fee.
             const amount = ethers.parseEther("1000");
             const immediate = amount * 2000n / 10000n;
-            const platformFee = immediate * PLATFORM_FEE_BPS / 10000n;
-            const authorFee = (immediate - platformFee) * AUTHOR_FEE_BPS / 10000n;
+            const authorFee = immediate * AUTHOR_FEE_BPS / 10000n;
             const registryAddr = await registry.getAddress();
 
             const startBalances = (await testToken.balanceOf(alice.address)) + (await testToken.balanceOf(aliceAlt.address));
@@ -129,9 +129,9 @@ describe("Security", function () {
                     name: "wash", author: alice, contractor: aliceAlt, arbiter: alice, token: testToken });
 
                 await P.fund(project, alice, amount, 2000); // 20% immediate
-                // Signing costs the contractor nothing, so each round costs the farmer only the fees
+                // Signing costs the contractor nothing; the advance goes to her two wallets
                 expect(await P.gained(project, aliceAlt, () => P.sign(project, aliceAlt)))
-                    .to.equal(immediate - platformFee - authorFee);
+                    .to.equal(immediate - authorFee);
                 await project.connect(aliceAlt).reimburse();
                 expect(await P.gained(project, alice, () => project.connect(alice).withdrawAsContributor()))
                     .to.equal(amount - immediate);
@@ -144,11 +144,37 @@ describe("Security", function () {
             const treasuryGain = (await testToken.balanceOf(registryAddr)) - treasuryBefore;
             const endBalances = (await testToken.balanceOf(alice.address)) + (await testToken.balanceOf(aliceAlt.address));
 
-            // Per round: the author fee and the immediate portion to Alice, the rest of it to her contractor
-            expect(repMinted).to.equal(3n * (authorFee + immediate + immediate - platformFee - authorFee));
-            expect(treasuryGain).to.equal(3n * platformFee);
-            // Everything the farmer lost went to the treasury
-            expect(startBalances - endBalances).to.equal(treasuryGain);
+            // Three rounds moved her own money between her own wallets: no REP, no fee, nothing lost
+            expect(repMinted).to.equal(0n);
+            expect(treasuryGain).to.equal(0n);
+            expect(startBalances - endBalances).to.equal(0n);
+        });
+
+        it("wash trading through the locked share waits a dispute window and pays the treasury for every REP minted", async function () {
+            const amount = ethers.parseEther("1000");
+            const platformFee = amount * PLATFORM_FEE_BPS / 10000n;
+            const authorFee = (amount - platformFee) * AUTHOR_FEE_BPS / 10000n;
+            const registryAddr = await registry.getAddress();
+            const treasuryBefore = await testToken.balanceOf(registryAddr);
+
+            const project = await P.createProject(economy, {
+                name: "wash", author: alice, contractor: aliceAlt, arbiter: alice, token: testToken });
+            await P.fund(project, alice, amount);
+            await P.sign(project, aliceAlt);
+            await project.connect(aliceAlt).declareDone();
+            // Nothing is hers yet, and nothing is on the ledger: the window is the other members' time to veto
+            await expect(project.connect(aliceAlt).withdrawAsContractor()).to.be.revertedWith("Nothing to withdraw");
+            expect(await claim.claimable(alice.address)).to.equal(0n);
+            await P.passReview(project);
+            await project.connect(aliceAlt).withdrawAsContractor();
+
+            await claim.connect(alice).claim();
+            await claim.connect(aliceAlt).claim();
+            const repMinted = (await repToken.balanceOf(alice.address)) + (await repToken.balanceOf(aliceAlt.address));
+            const treasuryGain = (await testToken.balanceOf(registryAddr)) - treasuryBefore;
+            // Alice: her spending and the author's fee; her contractor: the rest
+            expect(repMinted).to.equal(amount + authorFee + amount - platformFee - authorFee);
+            expect(treasuryGain).to.equal(platformFee);
             // Each fee-paid token buys at most 2 * 10000 / MIN_PLATFORM_FEE_BPS REP (earning + spending side)
             const minFee = await economy.MIN_PLATFORM_FEE_BPS();
             expect(repMinted * minFee).to.be.lte(treasuryGain * 2n * 10000n);

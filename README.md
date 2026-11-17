@@ -123,7 +123,7 @@ Every parameter can be changed later by ordinary proposal. A project copies the 
 
 An author holding at least the project threshold of REP creates a project, with a name, a description and the hash of its terms, and names a contractor and an arbiter. The author can also name them later, which opens the project to funding first. When naming them, the author sets the project's maximum duration: how long after signing the contractor has to declare the work done.
 
-Anyone can fund a project. A backer can mark part of each contribution, up to the immediate release cap, for immediate release: it is paid to the contractor at signing, as working capital. The rest is locked in escrow. The split is how a backer prices their trust in the contractor.
+Anyone can fund a project. A backer can mark part of each contribution, up to the immediate release cap, for immediate release: it is paid to the contractor at signing, as working capital. It pays no platform fee and earns no REP. The rest is locked in escrow. The split is how a backer prices their trust in the contractor.
 
 Once the contractor and the arbiter are named, the cooling-off period starts. It is the backers' time to examine the contractor, the arbiter and the terms, the duration among them. Until the contract is signed, a backer can withdraw everything they contributed, the immediate share included. A backer who stays has accepted this contractor and this arbiter.
 
@@ -165,11 +165,11 @@ A veto proposal registered on the project during the dispute window holds the pa
 
 ## What a project earns
 
-Every payout follows the same path. The platform fee goes to the treasury, the author fee goes to the author on the contractor's payouts only, and the rest goes to the payee. Refunds to backers pay no fee.
+Every payout from the locked funds follows the same path. The platform fee goes to the treasury, the author fee goes to the author on the contractor's payouts only, and the rest goes to the payee. Refunds to backers pay no fee. The immediate shares paid at signing pay the author fee only.
 
-The Economy contract keeps a ledger of what each member earned and spent in projects, per token. Earnings are the contractor's net payouts, the author's fees and the arbiter's net fee. Spending is what a backer contributed, less what came back. A member claims REP against the ledger at the token's parity, multiplied by the REP rate: REP = value x parity x rate. A token without a parity earns no REP. The REP rate is a Registry entry that applies to every token, and since it decides how much voting power economic activity mints, it changes only by constitutional proposal. A new rate also applies to REP earned before it but not yet claimed.
+The Economy contract keeps a ledger of what each member earned and spent in projects, per token. Earnings are the contractor's net payouts, the author's fees and the arbiter's net fee. Spending is what a backer locked, less what came back. The immediate shares are outside the ledger on both sides: they are paid before any work, so they earn nobody REP. A member claims REP against the ledger at the token's parity, multiplied by the REP rate: REP = value x parity x rate. A token without a parity earns no REP. The REP rate is a Registry entry that applies to every token, and since it decides how much voting power economic activity mints, it changes only by constitutional proposal. A new rate also applies to REP earned before it but not yet claimed.
 
-Every payout that earns REP pays the platform fee, and the fee is therefore the least that REP costs. Funding one's own project to farm REP costs real money. REP claimed from Projects counts only once delegated (see [Putting REP to use](#putting-rep-to-use)).
+Every payout that earns REP pays the platform fee, and the fee is therefore the least that REP costs. Funding one's own project to farm REP costs real money, and time: REP comes only from locked funds, which are paid when a dispute window has closed, and until then any member can propose a veto. REP claimed from Projects counts only once delegated (see [Putting REP to use](#putting-rep-to-use)).
 
 <!-- paper:end -->
 
