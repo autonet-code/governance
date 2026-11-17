@@ -27,8 +27,8 @@ import "./IOptionSource.sol";
 /// leader alone holds the super quorum, which no other option can then catch.
 ///
 /// Constitutional proposals: a proposal is protected, decided once when it is proposed, if any of its
-/// actions (see _isProtected) edits the Autonet charter or epoch rules or the economy's REP rate in a
-/// registry, upgrades a proxy (upgradeToAndCall or upgradeTo on any target), sets the Substrate's
+/// actions (see _isProtected) edits the Autonet charter or epoch rules or the economy's REP rate or
+/// parities (jurisdiction.economy.parity.*) in a registry, upgrades a proxy (upgradeToAndCall or upgradeTo on any target), sets the Substrate's
 /// anchorer (setAnchorer on any target), calls an approved option source for anything but its election
 /// call, loosens the Registry's spend guard (raises or removes a cap, shortens the window), calls the timelock, calls this governor (every governance-only setting: voting delay and period, proposal
 /// threshold, quorum, supermajority, option sources, relay, updateTimelock), or calls the governance
@@ -79,6 +79,7 @@ contract HomebaseDAO is Initializable, GovernorUpgradeable, GovernorSettingsUpgr
     bytes32 private constant CHARTER_KEY = keccak256("jurisdiction.autonet.charter");
     bytes32 private constant EPOCH_RULES_KEY = keccak256("jurisdiction.autonet.epoch_rules");
     bytes32 private constant REP_RATE_KEY = keccak256("jurisdiction.economy.rep_rate_bps");
+    bytes28 private constant ECONOMY_PARITY_PREFIX = bytes28("jurisdiction.economy.parity.");
     // The contract addresses every Autonet daemon reads at start: repointing one moves them all
     bytes32 private constant SUBSTRATE_KEY = keccak256("jurisdiction.autonet.substrate");
     bytes32 private constant REP_TOKEN_KEY = keccak256("jurisdiction.autonet.rep_token");
@@ -194,9 +195,18 @@ contract HomebaseDAO is Initializable, GovernorUpgradeable, GovernorSettingsUpgr
             (keys, ) = abi.decode(args, (string[], string[]));
         }
         for (uint256 i = 0; i < keys.length; i++) {
-            bytes32 k = keccak256(bytes(keys[i]));
+            bytes memory kb = bytes(keys[i]);
+            bytes32 k = keccak256(kb);
             if (k == CHARTER_KEY || k == EPOCH_RULES_KEY || k == REP_RATE_KEY || k == SUBSTRATE_KEY
                 || k == REP_TOKEN_KEY || k == TOOL_BOND_KEY || k == DAO_KEY || k == TIMELOCK_KEY) return true;
+            // Any key under jurisdiction.economy.parity.: the REP the Economy mints per unit of each token
+            if (kb.length >= 28) {
+                bytes32 w;
+                assembly ("memory-safe") {
+                    w := mload(add(kb, 32))
+                }
+                if (bytes28(w) == ECONOMY_PARITY_PREFIX) return true;
+            }
         }
         return false;
     }

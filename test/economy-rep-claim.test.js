@@ -61,8 +61,8 @@ describe("EconomyRepClaim", function () {
             "0x" + oneEth,
         ]);
 
-        const nativeParityKey = `jurisdiction.parity.${NATIVE_CURRENCY.toLowerCase()}`;
-        const tokenParityKey = `jurisdiction.parity.${(await testToken.getAddress()).toLowerCase()}`;
+        const nativeParityKey = `jurisdiction.economy.parity.${NATIVE_CURRENCY.toLowerCase()}`;
+        const tokenParityKey = `jurisdiction.economy.parity.${(await testToken.getAddress()).toLowerCase()}`;
         
         // Parity is an 18-decimal fixed-point multiplier (see docs/registry-settings.md):
         // 1e18 == 1:1. testToken is 18-decimals, so 1x and 2x are 1e18 and 2e18.
@@ -89,6 +89,20 @@ describe("EconomyRepClaim", function () {
             .withArgs(contractor.address, expectedReputation);
             
         expect(await repToken.balanceOf(contractor.address)).to.equal(expectedReputation);
+    });
+
+    it("converts at the Economy's own parity, never the vault's", async function () {
+        const other = await (await ethers.getContractFactory("TestToken")).deploy();
+        const key = (await other.getAddress()).toLowerCase();
+        await registry.connect(timelock).editRegistry(`jurisdiction.parity.${key}`, ethers.parseEther("5").toString());
+        await updateEconomyState([{ user: contractor, amount: ethers.parseEther("10"), token: await other.getAddress(), type: 'earnings' }]);
+        await claim.connect(contractor).claim();
+        expect(await repToken.balanceOf(contractor.address)).to.equal(0n);
+        // Activity is marked claimed even at no parity; what comes after converts at the Economy's
+        await registry.connect(timelock).editRegistry(`jurisdiction.economy.parity.${key}`, ethers.parseEther("1").toString());
+        await updateEconomyState([{ user: contractor, amount: ethers.parseEther("10"), token: await other.getAddress(), type: 'earnings' }]);
+        await claim.connect(contractor).claim();
+        expect(await repToken.balanceOf(contractor.address)).to.equal(ethers.parseEther("10"));
     });
 
     it("should prevent a user from claiming the same earnings twice", async function () {
@@ -139,7 +153,7 @@ describe("EconomyRepClaim", function () {
         const tokenEarnings = ethers.parseEther("100");
         await updateEconomyState([{ user: contractor, amount: tokenEarnings, token: await testToken.getAddress(), type: 'earnings' }]);
 
-        const tokenParityKey = `jurisdiction.parity.${(await testToken.getAddress()).toLowerCase()}`;
+        const tokenParityKey = `jurisdiction.economy.parity.${(await testToken.getAddress()).toLowerCase()}`;
         
         await registry.connect(timelock).editRegistry(tokenParityKey, ethers.parseEther("5").toString());
 

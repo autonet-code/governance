@@ -90,7 +90,7 @@ Protection is decided once, in `propose`, from the proposal's targets and callda
 
 | Action | Why |
 |---|---|
-| `editRegistry` or `batchEditRegistry` writing `jurisdiction.autonet.charter`, `jurisdiction.autonet.epoch_rules`, `jurisdiction.economy.rep_rate_bps`, or the Autonet contract addresses `jurisdiction.autonet.substrate`, `.rep_token`, `.tool_bond`, `.dao` and `.timelock`, on any target | The charter and epoch rules are the Autonet constitution, and the REP rate decides how much voting power economic activity mints. Every daemon reads the five addresses at start, so repointing one moves them all to another Substrate, ToolBond or governor; RepToken's delegate pool also reads the Substrate. The other `jurisdiction.autonet.*` addresses stay ordinary. Module attach and detach proposals write these keys in their own `batchEditRegistry` action (`ModuleProcessor`). Only the DAO's own Registry obeys its timelock, so matching any target costs nothing and needs no address |
+| `editRegistry` or `batchEditRegistry` writing `jurisdiction.autonet.charter`, `jurisdiction.autonet.epoch_rules`, `jurisdiction.economy.rep_rate_bps`, any key under `jurisdiction.economy.parity.` (the REP the Economy mints per unit of each token), or the Autonet contract addresses `jurisdiction.autonet.substrate`, `.rep_token`, `.tool_bond`, `.dao` and `.timelock`, on any target | The charter and epoch rules are the Autonet constitution, and the REP rate decides how much voting power economic activity mints. Every daemon reads the five addresses at start, so repointing one moves them all to another Substrate, ToolBond or governor; RepToken's delegate pool also reads the Substrate. The other `jurisdiction.autonet.*` addresses stay ordinary. Module attach and detach proposals write these keys in their own `batchEditRegistry` action (`ModuleProcessor`). Only the DAO's own Registry obeys its timelock, so matching any target costs nothing and needs no address |
 | `upgradeToAndCall` or `upgradeTo` on any target | A proxy upgrade, such as the Substrate's (ERC-1967, upgradeable only by the DAO's Timelock), swaps the code under an address that balances, wallets and every daemon trust. Matched on any target like registry edits, so it needs no address |
 | `setAnchorer` on any target | The Substrate's anchorer decides every epoch's mint root. Attaching Autonet makes the AnchorElection the anchorer; moving it to any other address hands that power over for good, as heavy as granting a minter |
 | Any call to an approved option source other than its election call (`isElectionCall`) | The source's settings decide how its elections run: the AnchorElection's `setParams` decides who may put an epoch close on the ballot and how many. Like the governor's own settings, and whatever a source gains later |
@@ -165,7 +165,7 @@ RepToken knows nothing about any Economy. In a DAO with the `economy` [module](m
 
 ```
 reputation = unclaimedAmount * parity / 1e18
-parity     = Registry["jurisdiction.parity.<lowercase token hex address>"]
+parity     = Registry["jurisdiction.economy.parity.<lowercase token hex address>"]
 ```
 
 Parity is an 18-decimal fixed-point multiplier (`1e18` = 1:1, and a 6-decimal token at 1:1 uses `1e30`). A missing or zero parity mints nothing for that token, but the claimed watermark still advances. See [registry-settings.md](registry-settings.md) and [economy.md](economy.md).
@@ -258,7 +258,8 @@ All are `dao.propose([target], [0], [calldata], description)`.
 |---|---|---|
 | Pay from treasury | Registry | `transferERC20(token, to, amount)` or `transferETH(to, amount)` |
 | Mint / burn REP | RepToken | `mint(to, amount)` / `burn(from, amount)` |
-| Set a parity | Registry | `editRegistry("jurisdiction.parity.0x...", "1000000000000000000")` |
+| Set the Economy's REP parity (constitutional) | Registry | `editRegistry("jurisdiction.economy.parity.0x...", "1000000000000000000")` |
+| Set the vault's ATN parity | Registry | `editRegistry("jurisdiction.parity.0x...", "1000000000000000000")` |
 | Start a passive pool | RepToken | `startPassiveEpoch(budget, token)` |
 | Start a delegate pool | RepToken | `startDelegateEpoch(budget, token)` |
 | Change the delegate bar | RepToken | `setDelegateBar(bps)` |

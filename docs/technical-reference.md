@@ -192,7 +192,7 @@ mapping(address => mapping(address => uint256)) public claimedEarnings;   // [us
 mapping(address => mapping(address => uint256)) public claimedSpendings;  // [user][token]
 ```
 
-`claim()` reads `Economy.getUser(msg.sender)` and mints REP (`RepToken.mint`) for the unclaimed delta of earnings and spendings per token, priced by the Registry key `jurisdiction.parity.<token>`:
+`claim()` reads `Economy.getUser(msg.sender)` and mints REP (`RepToken.mint`) for the unclaimed delta of earnings and spendings per token, priced by the Registry key `jurisdiction.economy.parity.<token>` (constitutional):
 
 ```
 rep = amount * parity / 1e18        (PARITY_ONE = 1e18; missing or 0 parity = no REP)

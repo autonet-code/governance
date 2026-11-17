@@ -38,7 +38,7 @@ describe("Backer spending", function () {
         await economy.setMinCoolingOffPeriod(0); // instant signing in this fixture
         await economy.setCoolingOffPeriod(0);
         await economy.setDaoAddresses(timelock.address, await registry.getAddress(), deployer.address, await repToken.getAddress());
-        await registry.connect(timelock).editRegistry(`jurisdiction.parity.${NATIVE.toLowerCase()}`, ethers.parseEther("1").toString());
+        await registry.connect(timelock).editRegistry(`jurisdiction.economy.parity.${NATIVE.toLowerCase()}`, ethers.parseEther("1").toString());
     });
 
     it("credits spending once the project closes, without the backer withdrawing", async function () {

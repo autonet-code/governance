@@ -53,14 +53,19 @@ Attaching a module records its entries; detaching clears them. See [modules.md](
 | `jurisdiction.content_court.court` | The ContentCourt ([content-court.md](content-court.md)) |
 | `jurisdiction.autonet.*` | The Autonet layer ([autonet.md](autonet.md#genesis-autonetsetup)) |
 
-### `jurisdiction.parity.<token>`
+### `jurisdiction.economy.parity.<token>` and `jurisdiction.parity.<token>`
 
-REP minted per unit of a payment token. Read by `EconomyRepClaim.claim()` (and by the AutonetVault, which uses the same convention).
+Two parities per payment token, in the same format, for two uses:
+
+- `jurisdiction.economy.parity.<token>`: REP minted per unit of the token, read by `EconomyRepClaim.claim()`. **Constitutional**: editing any key under the `jurisdiction.economy.parity.` prefix needs the supermajority ([governance.md](governance.md)), since it decides how much voting power economic activity mints.
+- `jurisdiction.parity.<token>`: ATN per unit of the token, read by the AutonetVault (its price; [autonet.md](autonet.md)). An ordinary edit.
+
+werule writes both with the same value when a DAO is created; afterwards they move separately.
 
 | | |
 |---|---|
-| Key | `jurisdiction.parity.` + lowercase `0x` hex address (`Strings.toHexString`) |
-| Native currency | `jurisdiction.parity.0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee` |
+| Key | the prefix + lowercase `0x` hex address (`Strings.toHexString`) |
+| Native currency | the prefix + `0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee` |
 | Value | decimal string, 18-decimal fixed point: `reputation = amount * parity / 1e18` |
 | Missing or `0` | No REP for that token |
 
@@ -100,13 +105,13 @@ Not settings, but the Registry is where economy money lands: platform fees and f
 
 ```
 Target:   Registry (0x...)
-Calldata: editRegistry("jurisdiction.parity.0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "1000000000000000000")
+Calldata: editRegistry("jurisdiction.economy.parity.0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "1000000000000000000")   (constitutional)
 ```
 
 ```
 Target:   Registry (0x...)
 Calldata: batchEditRegistry(
-  ["jurisdiction.parity.0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "benefits.claim.gracePeriod"],
+  ["jurisdiction.parity.0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "benefits.claim.gracePeriod"],   (the vault's parity: ordinary)
   ["1000000000000000000", "2592000"])
 ```
 
