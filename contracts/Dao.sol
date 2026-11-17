@@ -19,8 +19,9 @@ import "./IOptionSource.sol";
 /// half. Otherwise it resolves at the deadline as usual. With liquid delegation a few delegates can
 /// settle a proposal in one block, and only the timelock delay remains.
 ///
-/// Options mode: a proposal whose only target is a governance-approved option source is a
-/// single-choice election. `support` is the option index, each account votes once, quorum counts
+/// Options mode: a proposal whose only action is a governance-approved option source's election call
+/// (IOptionSource.isElectionCall) is a single-choice election; any other call on a source is counted
+/// For/Against/Abstain. In an election `support` is the option index, each account votes once, quorum counts
 /// all votes cast, and the option with the most votes wins (a tie goes to the lowest optionHash).
 /// proposalVotes reports the leading option's tally as For, so it passes early only once the
 /// leader alone holds the super quorum, which no other option can then catch.
@@ -205,9 +206,15 @@ contract HomebaseDAO is Initializable, GovernorUpgradeable, GovernorSettingsUpgr
         if (_isProtected(targets, calldatas)) {
             _supermajorityOf[proposalId] = supermajorityBps;
             emit ProposalSupermajority(proposalId, supermajorityBps);
-        } else if (targets.length == 1 && optionSources[targets[0]]) {
+        } else if (targets.length == 1 && optionSources[targets[0]] && _isElectionCall(targets[0], calldatas[0])) {
             _sourceOf[proposalId] = targets[0];
         }
+    }
+
+    /// The source's own answer; a source that can't give one runs no elections
+    function _isElectionCall(address source, bytes memory data) private view returns (bool) {
+        (bool ok, bytes memory ret) = source.staticcall(abi.encodeCall(IOptionSource.isElectionCall, (data)));
+        return ok && ret.length == 32 && uint256(bytes32(ret)) == 1;
     }
 
     function hasVoted(uint256 proposalId, address account) public view override(IGovernor, GovernorCountingSimpleUpgradeable) returns (bool) {

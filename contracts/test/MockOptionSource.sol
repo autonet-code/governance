@@ -21,6 +21,11 @@ contract MockOptionSource is IOptionSource {
 
     function optionHash(uint256 proposalId, uint256 index) external view returns (bytes32) { return _options[proposalId][index]; }
 
+    /// settle() is the election call; anything else (setGovernor) is an ordinary proposal
+    function isElectionCall(bytes calldata data) external pure returns (bool) {
+        return data.length >= 4 && bytes4(data) == this.settle.selector;
+    }
+
     function settle() external {
         (bool decided, uint256 index) = IWinningOption(governor).winningOption(pending);
         require(decided, "undecided");
