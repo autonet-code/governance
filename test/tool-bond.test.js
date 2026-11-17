@@ -619,6 +619,18 @@ describe("ToolBond", function () {
             for (const s of [h1, h2, h3]) await fund(s, ATN(200));
         });
 
+        it("a revoked agent key can't commit for its household", async function () {
+            await substrate.connect(a1).revokeAgent(h1.address, "0x");
+            expect(await substrate.isLive(h1.address)).to.equal(false);
+            await expect(commit(h1, [clean()])).to.be.revertedWithCustomError(bond, "NotLiveAgent");
+            await commit(h2, [clean()]);
+        });
+
+        it("a bounty goes only to a bonded tool, not one that is unbonding", async function () {
+            await bond.connect(author).requestUnbond(DIGEST);
+            await expect(bond.connect(a1).addBounty(DIGEST, ATN(50))).to.be.revertedWithCustomError(bond, "NotBonded");
+        });
+
         it("an agent's review weighs its owner's REP at the epoch's start", async function () {
             const epoch = await commit(h1, [clean()]);
             expect((await bond.commits(epoch, h1.address)).weight).to.equal(REP(300));

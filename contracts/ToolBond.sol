@@ -31,6 +31,7 @@ interface IToolBondSubstrate {
     function getAnchor(uint256 index) external view returns (Anchor memory);
     function deployedAt() external view returns (uint256);
     function getAgentOwner(address agent) external view returns (address);
+    function isLive(address agent) external view returns (bool);
 }
 
 /// @notice The parts of the jurisdiction RepToken the settlements need: snapshots and slashing.
@@ -254,6 +255,7 @@ contract ToolBond is Initializable {
     error NotAuthor();
     error NotTimelock();
     error NotBonded();
+    error NotLiveAgent();
     error RoundActive();
     error WrongStage();
     error TooEarly();
@@ -445,8 +447,10 @@ contract ToolBond is Initializable {
     ///         out of it as they finalize; what's left goes back to the author with the bond.
     function addBounty(bytes32 digest, uint256 amount) external {
         if (amount == 0) revert ZeroAmount();
+        // Only behind a live stake: a tool that is unbonding or below the minimum gets no reviews to pay,
+        // so the bounty would go back to its author
+        if (!isBonded(digest)) revert NotBonded();
         Bond storage b = bonds[digest];
-        if (b.author == address(0)) revert NotBonded();
         b.bounty += amount;
         substrate.transferFrom(msg.sender, address(this), amount);
         emit BountyAdded(digest, msg.sender, amount, b.bounty);
@@ -464,6 +468,9 @@ contract ToolBond is Initializable {
         Commit storage c = commits[epoch][msg.sender];
         if (c.commitment != 0) revert AlreadyCommitted();
         if (commitment == 0) revert BadReveal();
+        // A registered agent acts for its household only while live: a revoked key can't stake (and, by
+        // not revealing, burn) its owner's REP. A wallet that isn't an agent commits for itself.
+        if (substrate.getAgentOwner(msg.sender) != address(0) && !substrate.isLive(msg.sender)) revert NotLiveAgent();
         address household = _household(msg.sender);
         uint256 weight = rep.getPastBalance(household, e.snapshot);
         if (weight == 0) revert NoWeight();
