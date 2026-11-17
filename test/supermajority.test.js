@@ -139,6 +139,16 @@ describe("Supermajority for constitutional proposals", function () {
             expect(await j.dao.proposalSupermajority(id)).to.equal(6667n);
         });
 
+        it("a proxy upgrade on any target is protected (the Substrate's), and a look-alike selector elsewhere is not", async function () {
+            const up = new ethers.Interface(["function upgradeToAndCall(address,bytes)", "function upgradeTo(address)"]);
+            const target = outsider.address;
+            expect(await bpsOf(j, target, up.encodeFunctionData("upgradeToAndCall", [outsider.address, "0x"]), "u1")).to.equal(6667n);
+            expect(await bpsOf(j, target, up.encodeFunctionData("upgradeTo", [outsider.address]), "u2")).to.equal(6667n);
+            // The selector only counts at the start of the calldata
+            const r = j.registry.interface;
+            expect(await bpsOf(j, j.core.registry, r.encodeFunctionData("editRegistry", ["k", up.getFunction("upgradeToAndCall").selector]), "u3")).to.equal(0n);
+        });
+
         it("a charter edit aimed at another registry is protected too (costless, and no address to fake)", async function () {
             const other = await createJurisdiction(a, { members: [a.address], amounts: [REP(1)] });
             expect(await bpsOf(j, other.core.registry, j.registry.interface.encodeFunctionData("editRegistry", [CHARTER, "x"]), "f1")).to.equal(6667n);
