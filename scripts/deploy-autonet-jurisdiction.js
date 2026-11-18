@@ -13,7 +13,7 @@
  *
  * Autonet doesn't need the Economy; this reference jurisdiction has both.
  *
- * Nothing needs a proposal afterwards. The suite comes from deployments/<etherlink-shadownet|localhost>-jurisdiction.json
+ * Nothing needs a proposal afterwards. The suite comes from deployments/<network>-jurisdiction.json
  * (scripts/deploy-jurisdiction-suite.js). On a local chain (31337) without a suite (no file, or a file
  * from an earlier node), a fresh suite is deployed first and its addresses go to the output file only.
  * Run scripts/sync-autonet-artifacts.js before deploying the suite so the autonet code blobs hold the
@@ -75,11 +75,12 @@ function minutes(name, d) {
 
 // The suite's factory and setups: from deployments/, or freshly deployed on a local chain
 async function loadSuite(network, deployer) {
-  for (const name of ["etherlink-shadownet-jurisdiction.json", "localhost-jurisdiction.json"]) {
-    const p = path.join(__dirname, "..", "deployments", name);
-    if (!fs.existsSync(p)) continue;
+  // Every suite file deploy-jurisdiction-suite.js writes (<network>-jurisdiction.json); the one for this chain
+  const dir = path.join(__dirname, "..", "deployments");
+  for (const name of fs.readdirSync(dir).filter((n) => n.endsWith("-jurisdiction.json") && !n.startsWith("autonet-"))) {
+    const p = path.join(dir, name);
     const f = JSON.parse(fs.readFileSync(p, "utf8"));
-    if (BigInt(f.chainId) !== network.chainId) continue;
+    if (f.chainId === undefined || BigInt(f.chainId) !== network.chainId || !f.firestoreFields?.jurisdictionFactory || !f.modules?.autonet) continue;
     if ((await ethers.provider.getCode(f.firestoreFields.jurisdictionFactory)) === "0x") continue;
     return { factory: f.firestoreFields.jurisdictionFactory, economy: f.modules.economy.setup, autonet: f.modules.autonet.setup };
   }

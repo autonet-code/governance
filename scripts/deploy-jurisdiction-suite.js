@@ -10,13 +10,14 @@
 //   moduleProcessor      builds attach/detach proposals
 //   nativeProject, erc20Project   project implementations (the economy setup also holds them)
 //
-// Writes deployments/<etherlink-shadownet|base-sepolia|sepolia|localhost>-jurisdiction.json, and merges the addresses into
+// Writes deployments/<ethereum|etherlink-shadownet|base-sepolia|sepolia|localhost>-jurisdiction.json, and merges the addresses into
 // the werule indexer's network file deployments/networks/<Name>.json (scripts/lib/network-file.js),
 // with fromBlock = the block this deploy started at, and publishes that file to R2 (real networks only;
 // see scripts/lib/network-file.js for the keys).
 //   npx hardhat run scripts/deploy-jurisdiction-suite.js --network ets
 //   npx hardhat run scripts/deploy-jurisdiction-suite.js --network baseSepolia
 //   npx hardhat run scripts/deploy-jurisdiction-suite.js --network sepolia
+//   npx hardhat run scripts/deploy-jurisdiction-suite.js --network mainnet
 // CURATOR (optional): address that maintains the catalog and repos; default the deployer.
 // Then verifies every contract on the chain's explorers (scripts/lib/verify.js; VERIFY=0 skips it,
 // and scripts/verify-suite.js retries from the deployments file).
@@ -31,11 +32,11 @@ const { verifyAll } = require("./lib/verify");
 async function main() {
   const [deployer] = await ethers.getSigners();
   const net = await ethers.provider.getNetwork();
-  const NAMES = { 127823: "Etherlink-Shadownet", 84532: "Base-Sepolia", 11155111: "Sepolia", 31337: "localhost" };
+  const NAMES = { 1: "Ethereum", 127823: "Etherlink-Shadownet", 84532: "Base-Sepolia", 11155111: "Sepolia", 31337: "localhost" };
   const local = net.chainId === 31337n;
   const netName = NAMES[Number(net.chainId)];
   if (!netName) {
-    throw new Error(`Wrong network: expected chainId 127823 (shadownet), 84532 (base sepolia), 11155111 (sepolia) or 31337, got ${net.chainId}`);
+    throw new Error(`Wrong network: expected chainId 1 (mainnet), 127823 (shadownet), 84532 (base sepolia), 11155111 (sepolia) or 31337, got ${net.chainId}`);
   }
   console.log(`Jurisdiction suite on chain ${net.chainId}, deployer ${deployer.address}`);
   console.log(`Balance: ${ethers.formatEther(await ethers.provider.getBalance(deployer.address))}\n`);

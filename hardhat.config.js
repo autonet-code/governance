@@ -1,6 +1,8 @@
 require("@nomicfoundation/hardhat-toolbox");
 
-const { INFURA_API_KEY, SEPOLIA_PRIVATE_KEY, PRIVATE_KEY, ETHERSCAN_API_KEY } = require("./config");
+const { INFURA_API_KEY, INFURA_KEY, SEPOLIA_PRIVATE_KEY, PRIVATE_KEY, MAINNET_PRIVATE_KEY, ETHERSCAN_API_KEY } = require("./config");
+// The Infura project key: INFURA_KEY, or the older INFURA_API_KEY when it is a real one
+const INFURA = INFURA_KEY || (INFURA_API_KEY && INFURA_API_KEY !== "dummy" ? INFURA_API_KEY : "");
 
 /** @type import('hardhat/config').HardhatUserConfig */
 module.exports = {
@@ -17,7 +19,8 @@ module.exports = {
 },
   networks: {
     // The indexer e2e harness can run against a second node (E2E_RPC_URL), leaving the usual one alone
-    localhost: { url: process.env.E2E_RPC_URL || "http://127.0.0.1:8545" },
+    // RPC_TIMEOUT_MS for a forked node, which fetches mainnet state while it runs a large transaction
+    localhost: { url: process.env.E2E_RPC_URL || "http://127.0.0.1:8545", timeout: Number(process.env.RPC_TIMEOUT_MS) || 40000 },
     hardhat: {
       mining: {
         auto: true,
@@ -33,9 +36,16 @@ module.exports = {
     },
     sepolia: {
       // SEPOLIA_RPC for a deploy: publicnode load-balances, and a lagging node can report a stale nonce
-      url: process.env.SEPOLIA_RPC || (INFURA_API_KEY && INFURA_API_KEY !== "dummy" ? `https://sepolia.infura.io/v3/${INFURA_API_KEY}` : "https://ethereum-sepolia-rpc.publicnode.com"),
+      url: process.env.SEPOLIA_RPC || (INFURA ? `https://sepolia.infura.io/v3/${INFURA}` : "https://ethereum-sepolia-rpc.publicnode.com"),
       chainId: 11155111,
       accounts: [`0x${SEPOLIA_PRIVATE_KEY}`],
+    },
+    // Ethereum mainnet. The deployer key is MAINNET_PRIVATE_KEY in config.js; MAINNET_RPC overrides the RPC
+    mainnet: {
+      url: process.env.MAINNET_RPC || (INFURA ? `https://mainnet.infura.io/v3/${INFURA}` : "https://ethereum-rpc.publicnode.com"),
+      chainId: 1,
+      accounts: MAINNET_PRIVATE_KEY ? [`0x${MAINNET_PRIVATE_KEY}`] : [],
+      timeout: 600000,
     },
     et: {
       url: `https://node.ghostnet.etherlink.com`,
