@@ -41,8 +41,20 @@ async function main() {
   console.log(`Jurisdiction suite on chain ${net.chainId}, deployer ${deployer.address}`);
   console.log(`Balance: ${ethers.formatEther(await ethers.provider.getBalance(deployer.address))}\n`);
 
-  const fromBlock = (await ethers.provider.getBlockNumber()) + 1;
-  const s = await deployJurisdictionSuite(ethers, deployer, { log: console.log, curator: process.env.CURATOR || undefined });
+  // Content court is not on Ethereum mainnet for now (it can be published there later); SUITE_MODULES overrides
+  const modules = process.env.SUITE_MODULES ? process.env.SUITE_MODULES.split(",").map((m) => m.trim())
+    : net.chainId === 1n ? MODULES.filter((m) => m !== "content_court") : MODULES;
+  const file = path.join(__dirname, "..", "deployments", `${netName.toLowerCase()}-jurisdiction.json`);
+  // A failed deploy resumes from here on the next run (scripts/lib/modules.js openJournal); FRESH=1 starts over
+  const journal = file.replace(/\.json$/, ".partial.json");
+  if (process.env.FRESH === "1" && fs.existsSync(journal)) fs.unlinkSync(journal);
+  const fromBlock = fs.existsSync(journal) && JSON.parse(fs.readFileSync(journal, "utf8")).fromBlock
+    || (await ethers.provider.getBlockNumber()) + 1;
+  if (!fs.existsSync(journal)) {
+    fs.mkdirSync(path.dirname(journal), { recursive: true });
+    fs.writeFileSync(journal, JSON.stringify({ chainId: net.chainId.toString(), deployer: deployer.address, fromBlock, steps: {} }, null, 2));
+  }
+  const s = await deployJurisdictionSuite(ethers, deployer, { log: console.log, curator: process.env.CURATOR || undefined, modules, journal });
   const addr = (c) => c.getAddress();
   const out = {
     network: netName,
@@ -66,11 +78,10 @@ async function main() {
     // Every contract deployed, with its constructor arguments (scripts/verify-suite.js)
     contracts: s.deployed,
   };
-  for (const name of MODULES) {
+  for (const name of modules) {
     out.modules[name] = { setup: await addr(s.setups[name]), repo: await addr(s.repos[name]), version: "1.1" };
   }
 
-  const file = path.join(__dirname, "..", "deployments", `${netName.toLowerCase()}-jurisdiction.json`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(out, null, 2));
   console.log("\nFirestore fields:");
@@ -79,9 +90,10 @@ async function main() {
   const netFile = writeNetworkFile({
     chainId: net.chainId, hardhatUrl: hre.network.config.url, fromBlock,
     fields: { ...out.firestoreFields, ...out.factories,
-              ...Object.fromEntries(MODULES.map((m) => [`${m}Setup`, out.modules[m].setup])) },
+              ...Object.fromEntries(modules.map((m) => [`${m}Setup`, out.modules[m].setup])) },
   });
   console.log(`Network file ${netFile}`);
+  fs.unlinkSync(journal); // the suite is complete
   publishNetworkFile(netFile);
   if (!local && process.env.VERIFY !== "0") await verifyAll(hre, out.contracts);
 }

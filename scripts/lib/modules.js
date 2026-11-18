@@ -29,29 +29,26 @@ function autonetArtifact(name) {
     return require(path.join(ROOT, "test", "fixtures", "autonet", `${name}.json`));
 }
 
-/// `track(name, address, args, source)` hears of every contract deployed; source "autonet" marks one
-/// compiled in the autonet repo (scripts/lib/verify.js verifies it from its synced build input)
-async function deployAutonetSetup(ethers, signer, log = () => {}, track = () => {}) {
+/// `step(key, name, args, factory, source)` deploys one contract (the suite passes its resumable step);
+/// source "autonet" marks one compiled in the autonet repo (scripts/lib/verify.js verifies it from its
+/// synced build input). Without a step, each contract is deployed plainly.
+async function deployAutonetSetup(ethers, signer, log = () => {}, step) {
+    step = step ?? (async (key, name, args, factory) => {
+        const c = await factory.deploy(...args);
+        await c.waitForDeployment();
+        return c;
+    });
     const impls = [];
     for (const [name, args] of AUTONET_IMPLS) {
         const a = autonetArtifact(name);
-        const c = await new ethers.ContractFactory(a.abi, a.bytecode, signer).deploy(...args);
-        await c.waitForDeployment();
+        const c = await step(`autonet.${name}`, name, args, new ethers.ContractFactory(a.abi, a.bytecode, signer), "autonet");
         impls.push(await c.getAddress());
-        track(name, impls[impls.length - 1], args, "autonet");
-        log(`  ${name} implementation: ${impls[impls.length - 1]}`);
     }
     for (const name of ["ToolBond", "AutonetVault", "AutonetRepClaim"]) {
-        const c = await (await ethers.getContractFactory(name, signer)).deploy();
-        await c.waitForDeployment();
+        const c = await step(`autonet.${name}`, name, [], await ethers.getContractFactory(name, signer));
         impls.push(await c.getAddress());
-        track(name, impls[impls.length - 1], []);
-        log(`  ${name} implementation: ${impls[impls.length - 1]}`);
     }
-    const setup = await (await ethers.getContractFactory("AutonetSetup", signer)).deploy(...impls);
-    await setup.waitForDeployment();
-    track("AutonetSetup", await setup.getAddress(), impls);
-    return setup;
+    return step("autonet.AutonetSetup", "AutonetSetup", impls, await ethers.getContractFactory("AutonetSetup", signer));
 }
 
 // ── Metadata ─────────────────────────────────────────────────────────────────
@@ -88,55 +85,99 @@ function encodeInstallData(ethers, name, values) {
 
 const MODULES = ["economy", "content_court", "autonet"];
 
+/// A record of a suite deploy in progress, so a rerun after a failure deploys only what is missing.
+/// Each contract is written down with the address its nonce gives it before it is sent, and counts as
+/// deployed when there is code at that address; the catalog's and repos' state is read from the chain.
+/// Kept by the deploy script beside its output and deleted when the suite is complete.
+function openJournal(file, { chainId, deployer }) {
+    let j = { chainId: chainId.toString(), deployer, steps: {} };
+    if (file && fs.existsSync(file)) {
+        j = JSON.parse(fs.readFileSync(file, "utf8"));
+        if (j.chainId !== chainId.toString() || j.deployer.toLowerCase() !== deployer.toLowerCase()) {
+            throw new Error(`${file} belongs to chain ${j.chainId} and deployer ${j.deployer}: remove it or use that deployer`);
+        }
+    }
+    const save = () => { if (file) fs.writeFileSync(file, JSON.stringify(j, null, 2)); };
+    return { steps: j.steps, save, resumed: Object.keys(j.steps).length > 0 };
+}
+
 /// Deploys the core factory, catalog, processor and module setups, and publishes each module's
 /// version 1.1 in the catalog. `curator` maintains the repos and the catalog (default: the signer).
 /// `minCoolingOff` (seconds) is the cooling-off no Economy can go below: 1 day, 1 minute on a local chain.
+/// `modules` lists the modules to publish (default all of MODULES). `journal` is a file that makes the
+/// deploy resumable (see openJournal); without one every contract is deployed fresh.
 /// `s.deployed` lists every contract deployed, with its constructor arguments, for explorer verification.
-async function deployJurisdictionSuite(ethers, signer, { log = () => {}, curator, minCoolingOff } = {}) {
+async function deployJurisdictionSuite(ethers, signer, { log = () => {}, curator, minCoolingOff, modules = MODULES, journal } = {}) {
     curator = curator ?? signer.address;
     minCoolingOff = minCoolingOff ?? await defaultMinCoolingOff(ethers);
-    const s = { deployed: [] };
+    const { chainId } = await ethers.provider.getNetwork();
+    const jr = openJournal(journal, { chainId, deployer: signer.address });
+    if (jr.resumed) log(`  Resuming from ${journal}`);
+    const s = { deployed: [], modules };
     const track = (name, address, args, source) => s.deployed.push(record(name, address, args, source));
-    const deploy = async (name, ...args) => {
-        const c = await (await ethers.getContractFactory(name, signer)).deploy(...args);
+    const hasCode = async (a) => (await ethers.provider.getCode(a)) !== "0x";
+    // One contract: reused when the journal names an address with code, else sent from the next nonce
+    const step = async (key, name, args, factory, source) => {
+        const known = jr.steps[key];
+        if (known && await hasCode(known.address)) {
+            log(`  ${name}: ${known.address} (already deployed)`);
+            track(name, known.address, known.args, source);
+            return factory.attach(known.address);
+        }
+        const nonce = await ethers.provider.getTransactionCount(signer.address, "pending");
+        const address = ethers.getCreateAddress({ from: signer.address, nonce });
+        jr.steps[key] = { name, address, args: record(name, address, args).args };
+        jr.save();
+        const c = await factory.deploy(...args, { nonce });
         await c.waitForDeployment();
-        log(`  ${name}: ${await c.getAddress()}`);
-        track(name, await c.getAddress(), args);
+        log(`  ${name}: ${address}`);
+        track(name, address, args, source);
         return c;
     };
+    const deploy = async (key, name, ...args) => step(key, name, args, await ethers.getContractFactory(name, signer));
     // The core's implementations: every DAO's timelock, Registry, token and governor are clones of these
-    s.timelockImplementation = await deploy("JurisdictionTimelock");
-    s.registryImplementation = await deploy("Registry");
-    s.tokenImplementation = await deploy("RepToken");
-    s.governorImplementation = await deploy("HomebaseDAO");
-    s.nativeProject = await deploy("NativeProject");
-    s.erc20Project = await deploy("ERC20Project");
+    s.timelockImplementation = await deploy("timelock", "JurisdictionTimelock");
+    s.registryImplementation = await deploy("registry", "Registry");
+    s.tokenImplementation = await deploy("token", "RepToken");
+    s.governorImplementation = await deploy("governor", "HomebaseDAO");
+    s.nativeProject = await deploy("nativeProject", "NativeProject");
+    s.erc20Project = await deploy("erc20Project", "ERC20Project");
     // The signer publishes the first versions, then hands the catalog and repos to the curator
-    s.catalog = await deploy("ModuleCatalog", signer.address);
-    s.processor = await deploy("ModuleProcessor", await s.catalog.getAddress());
-    s.jurisdictionFactory = await deploy("JurisdictionFactory",
+    s.catalog = await deploy("catalog", "ModuleCatalog", signer.address);
+    s.processor = await deploy("processor", "ModuleProcessor", await s.catalog.getAddress());
+    s.jurisdictionFactory = await deploy("factory", "JurisdictionFactory",
         await s.timelockImplementation.getAddress(), await s.registryImplementation.getAddress(),
         await s.tokenImplementation.getAddress(), await s.governorImplementation.getAddress(),
         await s.processor.getAddress());
 
-    s.setups = {
-        economy: await deploy("EconomySetup", await (await deploy("Economy")).getAddress(),
-            await (await deploy("EconomyRepClaim")).getAddress(),
+    const setups = {
+        economy: async () => deploy("economy.setup", "EconomySetup",
+            await (await deploy("economy.impl", "Economy")).getAddress(),
+            await (await deploy("economy.repClaim", "EconomyRepClaim")).getAddress(),
             await s.nativeProject.getAddress(), await s.erc20Project.getAddress(), minCoolingOff),
-        content_court: await deploy("ContentCourtSetup", await (await deploy("ContentCourt")).getAddress()),
-        autonet: await deployAutonetSetup(ethers, signer, log, track),
+        content_court: async () => deploy("content_court.setup", "ContentCourtSetup",
+            await (await deploy("content_court.impl", "ContentCourt")).getAddress()),
+        autonet: async () => deployAutonetSetup(ethers, signer, log, step),
     };
-    log(`  AutonetSetup: ${await s.setups.autonet.getAddress()}`);
+    s.setups = {};
+    for (const name of modules) {
+        if (!setups[name]) throw new Error(`unknown module ${name}`);
+        s.setups[name] = await setups[name]();
+    }
+    // Each published once: the version and the catalog entry are read from the chain, so a rerun skips them
     s.repos = {};
-    for (const name of MODULES) {
-        const repo = await deploy("ModuleRepo", name, signer.address);
-        await (await repo.createVersion(1, await s.setups[name].getAddress(),
-            dataUri(metadata(name, "build")), dataUri(metadata(name, "release")))).wait();
-        await (await s.catalog.register(await repo.getAddress())).wait();
-        if (curator !== signer.address) await (await repo.transferOwnership(curator)).wait();
+    for (const name of modules) {
+        const repo = await deploy(`${name}.repo`, "ModuleRepo", name, signer.address);
+        const setup = await s.setups[name].getAddress();
+        if (!(await repo.isPublished(setup))) {
+            await (await repo.createVersion(1, setup, dataUri(metadata(name, "build")), dataUri(metadata(name, "release")))).wait();
+            log(`  ${name}: version 1.1 published`);
+        }
+        if ((await s.catalog.repoOf(name)) !== await repo.getAddress()) await (await s.catalog.register(await repo.getAddress())).wait();
+        if (curator !== signer.address && (await repo.owner()) !== curator) await (await repo.transferOwnership(curator)).wait();
         s.repos[name] = repo;
     }
-    if (curator !== signer.address) await (await s.catalog.transferOwnership(curator)).wait();
+    if (curator !== signer.address && (await s.catalog.owner()) !== curator) await (await s.catalog.transferOwnership(curator)).wait();
     return s;
 }
 
