@@ -165,12 +165,7 @@ async function main() {
   const pTokens = env("PARITY_TOKENS", "").split(",").filter(Boolean);
   const pValues = env("PARITY_VALUES", "").split(",").filter(Boolean);
   if (pTokens.length !== pValues.length) throw new Error("PARITY_TOKENS and PARITY_VALUES length mismatch");
-  // Each parity twice: the vault's ATN price (ordinary to change) and the Economy's REP conversion (constitutional)
-  pTokens.forEach((t, i) => {
-    for (const prefix of ["jurisdiction.parity.", "jurisdiction.economy.parity."]) {
-      keys.push(`${prefix}${t.trim().toLowerCase()}`); values.push(pValues[i].trim());
-    }
-  });
+  pTokens.forEach((t, i) => { keys.push(`jurisdiction.parity.${t.trim().toLowerCase()}`); values.push(pValues[i].trim()); });
   for (const [k, e] of [["epoch_target_share", "EPOCH_TARGET_SHARE"], ["bootstrap", "BOOTSTRAP"]]) {
     if (env(e, "") !== "") { keys.push(`jurisdiction.autonet.${k}`); values.push(env(e, "").trim()); }
   }

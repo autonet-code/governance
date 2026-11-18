@@ -18,8 +18,7 @@ async function main() {
         name: "UI Economy", symbol: "UIE", members: [deployer.address, alice.address], amounts: [E(1000), E(500)],
         modules: { economy: { params: { arbitrationFeeBps: 500, platformFeeBps: 100, authorFeeBps: 100, coolingOffPeriod: 60,
             disputeWindow: 60, projectThreshold: 0, appealPeriod: 86400, contestWindow: 60 } } },
-        keys: [`jurisdiction.parity.${NATIVE.toLowerCase()}`, `jurisdiction.economy.parity.${NATIVE.toLowerCase()}`],
-        values: [E(1).toString(), E(1).toString()],
+        keys: [`jurisdiction.parity.${NATIVE.toLowerCase()}`], values: [E(1).toString()],
     });
     const ecoToken = await ethers.getContractAt("RepToken", eco.core.token);
     await wait(ecoToken.connect(deployer).delegate(deployer.address));

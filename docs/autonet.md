@@ -18,7 +18,7 @@ Related: [architecture.md](architecture.md), [governance.md](governance.md), [re
 
 ## Parity: one registry key, one formula
 
-`AutonetVault` prices payment tokens from the Registry key below; `EconomyRepClaim` (economy reputation) reads the same format under its own, constitutional prefix, `jurisdiction.economy.parity.<token>` ([registry-settings.md](registry-settings.md)), so a simple majority can retune the ATN price but not the REP that activity mints:
+`AutonetVault` prices payment tokens from the Registry key below, and `EconomyRepClaim` (economy reputation) reads the same key ([registry-settings.md](registry-settings.md)). Editing it is constitutional:
 
 ```
 jurisdiction.parity.<lowercase 0x token address>      (native currency: 0xeeee...eeee)

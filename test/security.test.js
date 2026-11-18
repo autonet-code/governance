@@ -104,7 +104,7 @@ describe("Security", function () {
             testToken = await (await ethers.getContractFactory("TestToken")).deploy();
             await testToken.transfer(alice.address, ethers.parseEther("10000"));
             await testToken.transfer(aliceAlt.address, ethers.parseEther("10000"));
-            const parityKey = `jurisdiction.economy.parity.${(await testToken.getAddress()).toLowerCase()}`;
+            const parityKey = `jurisdiction.parity.${(await testToken.getAddress()).toLowerCase()}`;
             await registry.connect(timelock).editRegistry(parityKey, ethers.parseEther("1").toString());
         });
 

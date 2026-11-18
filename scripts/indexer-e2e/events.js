@@ -128,9 +128,8 @@ async function main() {
     j = await createJurisdiction(dep, {
         name: "E2E Economy", symbol: "ECO", members: [deployer.address, alice.address], amounts: [E(1000), E(500)], supermajorityBps: 6000,
         modules: { economy: ECONOMY },
-        keys: [`jurisdiction.parity.${NATIVE.toLowerCase()}`, `jurisdiction.parity.${usdcAddr.toLowerCase()}`,
-            `jurisdiction.economy.parity.${NATIVE.toLowerCase()}`, `jurisdiction.economy.parity.${usdcAddr.toLowerCase()}`],
-        values: [E(1).toString(), (10n ** 30n).toString(), E(1).toString(), (10n ** 30n).toString()],
+        keys: [`jurisdiction.parity.${NATIVE.toLowerCase()}`, `jurisdiction.parity.${usdcAddr.toLowerCase()}`],
+        values: [E(1).toString(), (10n ** 30n).toString()],
     });
     const economy = await ethers.getContractAt("Economy", j.installs.economy.module);
     const repClaim = await ethers.getContractAt("EconomyRepClaim", j.installs.economy.helpers[0]);

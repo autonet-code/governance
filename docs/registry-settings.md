@@ -56,14 +56,9 @@ Attaching a module records its entries; detaching clears them. See [modules.md](
 | `jurisdiction.content_court.court` | The ContentCourt ([content-court.md](content-court.md)) |
 | `jurisdiction.autonet.*` | The Autonet layer ([autonet.md](autonet.md#genesis-autonetsetup)) |
 
-### `jurisdiction.economy.parity.<token>` and `jurisdiction.parity.<token>`
+### `jurisdiction.parity.<token>`
 
-Two parities per payment token, in the same format, for two uses:
-
-- `jurisdiction.economy.parity.<token>`: REP minted per unit of the token, read by `EconomyRepClaim.claim()`. **Constitutional**: editing any key under the `jurisdiction.economy.parity.` prefix needs the supermajority ([governance.md](governance.md)), since it decides how much voting power economic activity mints.
-- `jurisdiction.parity.<token>`: ATN per unit of the token, read by the AutonetVault (its price; [autonet.md](autonet.md)). An ordinary edit.
-
-werule writes both with the same value when a DAO is created; afterwards they move separately.
+What one unit of a payment token is worth in jurisdiction units. `EconomyRepClaim.claim()` converts project earnings and spending into REP at it (before `jurisdiction.economy.rep_rate_bps`), and the AutonetVault sells ATN at it ([autonet.md](autonet.md)). **Constitutional**: editing any key under the `jurisdiction.parity.` prefix needs the supermajority ([governance.md](governance.md)), since it decides how much voting power economic activity mints.
 
 | | |
 |---|---|
@@ -108,13 +103,13 @@ Not settings, but the Registry is where economy money lands: platform fees and f
 
 ```
 Target:   Registry (0x...)
-Calldata: editRegistry("jurisdiction.economy.parity.0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "1000000000000000000")   (constitutional)
+Calldata: editRegistry("jurisdiction.parity.0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "1000000000000000000")   (constitutional)
 ```
 
 ```
 Target:   Registry (0x...)
 Calldata: batchEditRegistry(
-  ["jurisdiction.parity.0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "benefits.claim.gracePeriod"],   (the vault's parity: ordinary)
+  ["jurisdiction.parity.0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "benefits.claim.gracePeriod"],   (constitutional: one protected key makes the whole batch constitutional)
   ["1000000000000000000", "2592000"])
 ```
 

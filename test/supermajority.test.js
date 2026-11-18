@@ -149,15 +149,15 @@ describe("Supermajority for constitutional proposals", function () {
             expect(await bpsOf(j, j.core.registry, r.encodeFunctionData("editRegistry", ["k", up.getFunction("upgradeToAndCall").selector]), "u3")).to.equal(0n);
         });
 
-        it("the Economy's REP parities are protected under their whole prefix; the vault's ATN parities stay ordinary", async function () {
+        it("the token parities are protected under their whole prefix", async function () {
             const r = j.registry.interface;
             const token = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48";
-            expect(await bpsOf(j, j.core.registry, r.encodeFunctionData("editRegistry", [`jurisdiction.economy.parity.${token}`, "1"]), "ep1")).to.equal(6667n);
-            expect(await bpsOf(j, j.core.registry, r.encodeFunctionData("batchEditRegistry", [["a", "jurisdiction.economy.parity.anything"], ["1", "2"]]), "ep2")).to.equal(6667n);
-            expect(await bpsOf(j, j.core.registry, r.encodeFunctionData("editRegistry", ["jurisdiction.economy.parity.", "1"]), "ep3")).to.equal(6667n);
-            expect(await bpsOf(j, j.core.registry, r.encodeFunctionData("editRegistry", [`jurisdiction.parity.${token}`, "1"]), "vp1")).to.equal(0n);
-            expect(await bpsOf(j, j.core.registry, r.encodeFunctionData("editRegistry", ["jurisdiction.economy.parit", "1"]), "ep4")).to.equal(0n);
-            expect(await bpsOf(j, j.core.registry, r.encodeFunctionData("editRegistry", ["Jurisdiction.economy.parity.x", "1"]), "ep5")).to.equal(0n);
+            expect(await bpsOf(j, j.core.registry, r.encodeFunctionData("editRegistry", [`jurisdiction.parity.${token}`, "1"]), "ep1")).to.equal(6667n);
+            expect(await bpsOf(j, j.core.registry, r.encodeFunctionData("batchEditRegistry", [["a", "jurisdiction.parity.anything"], ["1", "2"]]), "ep2")).to.equal(6667n);
+            expect(await bpsOf(j, j.core.registry, r.encodeFunctionData("editRegistry", ["jurisdiction.parity.", "1"]), "ep3")).to.equal(6667n);
+            expect(await bpsOf(j, j.core.registry, r.encodeFunctionData("editRegistry", ["jurisdiction.parit", "1"]), "ep4")).to.equal(0n);
+            expect(await bpsOf(j, j.core.registry, r.encodeFunctionData("editRegistry", ["Jurisdiction.parity.x", "1"]), "ep5")).to.equal(0n);
+            expect(await bpsOf(j, j.core.registry, r.encodeFunctionData("editRegistry", [`jurisdiction.economy.parity.${token}`, "1"]), "ep6")).to.equal(0n);
         });
 
         it("moving the Substrate's anchorer is protected on any target", async function () {

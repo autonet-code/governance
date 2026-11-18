@@ -19,7 +19,7 @@ interface IClaimRep {
 
 /// @title EconomyRepClaim
 /// @notice Mints REP for what a member earned and spent in one Economy, valued at the jurisdiction's
-///         parities (`jurisdiction.economy.parity.<token>` in the Registry, constitutional to change: reputation = amount * parity / 1e18,
+///         parities (`jurisdiction.parity.<token>` in the Registry, constitutional to change: reputation = amount * parity / 1e18,
 ///         see docs/registry-settings.md), times the module-wide `jurisdiction.economy.rep_rate_bps`
 ///         (absent: 10000, the full amount; read at claim time like the parity). A RepToken minter, granted when the Economy module is
 ///         attached and revoked when it is detached. Claims are tracked here, per Economy, so each
@@ -144,7 +144,7 @@ contract EconomyRepClaim is Initializable {
 
     /// No parity set: no REP for that token (ok, 0). A parity that isn't a plain number: not ok.
     function _reputation(address token, uint256 amount) private view returns (bool, uint256) {
-        string memory v = registry.getRegistryValue(string.concat("jurisdiction.economy.parity.", Strings.toHexString(token)));
+        string memory v = registry.getRegistryValue(string.concat("jurisdiction.parity.", Strings.toHexString(token)));
         if (bytes(v).length == 0) return (true, 0);
         (bool ok, uint256 parity) = Strings.tryParseUint(v);
         return (ok, ok ? amount * parity / PARITY_ONE : 0);

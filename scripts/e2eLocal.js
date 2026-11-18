@@ -73,9 +73,8 @@ async function main() {
     const id = await setup.lastPreparedBy(deployer.address);
     const [, prepared] = await setup.installationOf(id);
     await wait(factory.finalize(core, [{ setup: await setup.getAddress(), id }],
-        [`jurisdiction.parity.${NATIVE.toLowerCase()}`, `jurisdiction.parity.${usdcAddr.toLowerCase()}`,
-            `jurisdiction.economy.parity.${NATIVE.toLowerCase()}`, `jurisdiction.economy.parity.${usdcAddr.toLowerCase()}`],
-        [parityValue(1, 18).toString(), parityValue(2, 6).toString(), parityValue(1, 18).toString(), parityValue(2, 6).toString()]));
+        [`jurisdiction.parity.${NATIVE.toLowerCase()}`, `jurisdiction.parity.${usdcAddr.toLowerCase()}`],
+        [parityValue(1, 18).toString(), parityValue(2, 6).toString()]));
     const infra = { economy: prepared.module, registry: core.registry, timelock: core.timelock };
     console.log(`Economy ${infra.economy}, registry ${infra.registry}`);
 

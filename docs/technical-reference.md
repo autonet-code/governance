@@ -200,7 +200,7 @@ mapping(address => mapping(address => uint256)) public claimedRecorded;   // [us
 mapping(address => mapping(address => uint256)) public claimedSpendings;  // [user][token], total spending claimed, for display
 ```
 
-`claim()` reads the caller's earnings per token (`Economy.earningsOf`) and their spending on each project they backed (`Economy.backedSpendings`), and mints REP (`RepToken.mint`) for the unclaimed delta of each, priced by the Registry key `jurisdiction.economy.parity.<token>` (constitutional):
+`claim()` reads the caller's earnings per token (`Economy.earningsOf`) and their spending on each project they backed (`Economy.backedSpendings`), and mints REP (`RepToken.mint`) for the unclaimed delta of each, priced by the Registry key `jurisdiction.parity.<token>` (constitutional):
 
 ```
 rep = amount * parity / 1e18        (PARITY_ONE = 1e18; missing or 0 parity = no REP)

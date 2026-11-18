@@ -29,7 +29,7 @@ describe("Projects guards", function () {
         await economy.setMinCoolingOffPeriod(0);
         await economy.setCoolingOffPeriod(60);
         await economy.setDaoAddresses(timelock.address, await registry.getAddress(), deployer.address, await repToken.getAddress());
-        await registry.connect(timelock).editRegistry(`jurisdiction.economy.parity.${NATIVE.toLowerCase()}`, E(1).toString());
+        await registry.connect(timelock).editRegistry(`jurisdiction.parity.${NATIVE.toLowerCase()}`, E(1).toString());
     });
 
     const projectFrom = async (rc, kind = "NativeProject") =>
@@ -401,7 +401,7 @@ describe("Projects guards", function () {
 
         it("a payout too small for a whole unit of fee still pays one: the platform fee rounds up", async function () {
             // Stands for a token with few decimals: the parity scales its units up to 18-decimal REP
-            await registry.connect(timelock).editRegistry(`jurisdiction.economy.parity.${NATIVE.toLowerCase()}`, (10n ** 34n).toString());
+            await registry.connect(timelock).editRegistry(`jurisdiction.parity.${NATIVE.toLowerCase()}`, (10n ** 34n).toString());
             const p = await native(x, x.address, x.address);
             await p.connect(x).sendFunds({ value: 99n });
             await P.sign(p, x);
@@ -460,7 +460,7 @@ describe("Projects guards", function () {
 
         it("a malformed parity skips that token without losing it; a malformed rate pauses the claim", async function () {
             await released(await native());
-            const key = `jurisdiction.economy.parity.${NATIVE.toLowerCase()}`;
+            const key = `jurisdiction.parity.${NATIVE.toLowerCase()}`;
             await registry.connect(timelock).editRegistry(key, "1e18");
             await claim.connect(backer).claim();
             expect(await repToken.balanceOf(backer.address)).to.equal(0n);
