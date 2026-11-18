@@ -75,6 +75,9 @@ async function verifyAll(hre, contracts, { log = console.log, attempts = 6, wait
     if (ETHERSCAN.has(chainId) && hre.config.etherscan.apiKey) services.push(["etherscan", "verify:etherscan", true]);
     if (BLOCKSCOUT.has(chainId)) services.push(["blockscout", "verify:blockscout", false]);
     services.push(["sourcify", "verify:sourcify", false]);
+    // VERIFY_SERVICES=etherscan (comma-separated) verifies on those explorers only
+    const only = process.env.VERIFY_SERVICES ? process.env.VERIFY_SERVICES.split(",").map((x) => x.trim()) : null;
+    if (only) services.splice(0, services.length, ...services.filter((s) => only.includes(s[0])));
     log(`\nVerifying ${contracts.length} contracts on ${services.map((s) => s[0]).join(", ")} (chain ${chainId})`);
 
     const results = [];
