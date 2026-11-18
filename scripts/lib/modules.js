@@ -88,6 +88,7 @@ const MODULES = ["economy", "content_court", "autonet"];
 /// A record of a suite deploy in progress, so a rerun after a failure deploys only what is missing.
 /// Each contract is written down with the address its nonce gives it before it is sent, and counts as
 /// deployed when there is code at that address; the catalog's and repos' state is read from the chain.
+/// A resumed run first waits until none of the deployer's transactions is pending.
 /// Kept by the deploy script beside its output and deleted when the suite is complete.
 function openJournal(file, { chainId, deployer }) {
     let j = { chainId: chainId.toString(), deployer, steps: {} };
@@ -112,7 +113,17 @@ async function deployJurisdictionSuite(ethers, signer, { log = () => {}, curator
     minCoolingOff = minCoolingOff ?? await defaultMinCoolingOff(ethers);
     const { chainId } = await ethers.provider.getNetwork();
     const jr = openJournal(journal, { chainId, deployer: signer.address });
-    if (jr.resumed) log(`  Resuming from ${journal}`);
+    if (jr.resumed) {
+        log(`  Resuming from ${journal}`);
+        // A transaction of the killed run still in the mempool would land after its contract was sent again
+        for (let i = 0; ; i++) {
+            const pending = await ethers.provider.getTransactionCount(signer.address, "pending");
+            const latest = await ethers.provider.getTransactionCount(signer.address, "latest");
+            if (pending <= latest) break;
+            if (i % 6 === 0) log(`  Waiting for ${pending - latest} pending transaction(s) from ${signer.address}`);
+            await new Promise((r) => setTimeout(r, 5000));
+        }
+    }
     const s = { deployed: [], modules };
     const track = (name, address, args, source) => s.deployed.push(record(name, address, args, source));
     const hasCode = async (a) => (await ethers.provider.getCode(a)) !== "0x";
