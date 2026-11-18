@@ -27,7 +27,7 @@ async function govern(governor, voters, targets, calldatas, description) {
     await advance(Number(await governor.votingPeriod()) + 1);
     const descHash = ethers.id(description);
     await wait(governor.queue(targets, targets.map(() => 0), calldatas, descHash));
-    const timelock = await ethers.getContractAt("@openzeppelin/contracts/governance/TimelockController.sol:TimelockController", await governor.timelock());
+    const timelock = await ethers.getContractAt("TimelockControllerUpgradeable", await governor.timelock());
     await advance(Number(await timelock.getMinDelay()) + 1);
     await wait(governor.execute(targets, targets.map(() => 0), calldatas, descHash));
     return proposalId;
