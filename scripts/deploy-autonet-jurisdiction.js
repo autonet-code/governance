@@ -44,6 +44,7 @@ const { ethers } = require("hardhat");
 const fs = require("fs");
 const path = require("path");
 const { encodeInstallData, metadata, deployJurisdictionSuite } = require("./lib/modules");
+const { applyFees } = require("./lib/fees");
 
 const JURISDICTION_NAME = "Autonet";
 const TOKEN_SYMBOL = "AREP";
@@ -102,6 +103,7 @@ async function prepare(setup, from, core, name, values) {
 
 async function main() {
   const [deployer] = await ethers.getSigners();
+  await applyFees(ethers, deployer); // PRIORITY_FEE_GWEI, MAX_FEE_GWEI (scripts/lib/fees.js)
   const network = await ethers.provider.getNetwork();
   console.log(`Autonet jurisdiction on ${network.name} (chain ${network.chainId}), deployer ${deployer.address}`);
 

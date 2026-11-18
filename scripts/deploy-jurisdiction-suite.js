@@ -23,6 +23,7 @@
 // and scripts/verify-suite.js retries from the deployments file).
 const hre = require("hardhat");
 const { ethers } = hre;
+const { applyFees } = require("./lib/fees");
 const fs = require("fs");
 const path = require("path");
 const { deployJurisdictionSuite, MODULES } = require("./lib/modules");
@@ -31,6 +32,7 @@ const { verifyAll } = require("./lib/verify");
 
 async function main() {
   const [deployer] = await ethers.getSigners();
+  await applyFees(ethers, deployer); // PRIORITY_FEE_GWEI, MAX_FEE_GWEI (scripts/lib/fees.js)
   const net = await ethers.provider.getNetwork();
   const NAMES = { 1: "Ethereum", 127823: "Etherlink-Shadownet", 84532: "Base-Sepolia", 11155111: "Sepolia", 31337: "localhost" };
   const local = net.chainId === 31337n;
