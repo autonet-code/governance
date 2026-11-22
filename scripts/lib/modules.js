@@ -105,7 +105,9 @@ function openJournal(file, { chainId, deployer }) {
 /// Deploys the core factory, catalog, processor and module setups, and publishes each module's
 /// version 1.1 in the catalog. `curator` maintains the repos and the catalog (default: the signer).
 /// `minCoolingOff` (seconds) is the cooling-off no Economy can go below: 1 day, 1 minute on a local chain.
-/// `modules` lists the modules to publish (default all of MODULES). `journal` is a file that makes the
+/// `modules` lists the modules to publish (default all of MODULES; none leaves an empty catalog, to
+/// which the curator can add modules later). The project implementations belong to the economy
+/// module and are deployed only with it. `journal` is a file that makes the
 /// deploy resumable (see openJournal); without one every contract is deployed fresh.
 /// `s.deployed` lists every contract deployed, with its constructor arguments, for explorer verification.
 async function deployJurisdictionSuite(ethers, signer, { log = () => {}, curator, minCoolingOff, modules = MODULES, journal } = {}) {
@@ -151,8 +153,10 @@ async function deployJurisdictionSuite(ethers, signer, { log = () => {}, curator
     s.registryImplementation = await deploy("registry", "Registry");
     s.tokenImplementation = await deploy("token", "RepToken");
     s.governorImplementation = await deploy("governor", "HomebaseDAO");
-    s.nativeProject = await deploy("nativeProject", "NativeProject");
-    s.erc20Project = await deploy("erc20Project", "ERC20Project");
+    if (modules.includes("economy")) {
+        s.nativeProject = await deploy("nativeProject", "NativeProject");
+        s.erc20Project = await deploy("erc20Project", "ERC20Project");
+    }
     // The signer publishes the first versions, then hands the catalog and repos to the curator
     s.catalog = await deploy("catalog", "ModuleCatalog", signer.address);
     s.processor = await deploy("processor", "ModuleProcessor", await s.catalog.getAddress());

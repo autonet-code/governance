@@ -3,12 +3,16 @@
 // JurisdictionFactory and the core implementations it clones, the project implementations, the module catalog and
 // processor, and the module setups (economy, content_court, autonet) with version 1.1 of each
 // published in the catalog (docs/modules.md). Everything is fresh; sequential nonces from one key.
+// On Ethereum mainnet only the core is deployed (the factory, the implementations it clones, the catalog
+// and the processor): the catalog starts empty and the curator publishes modules in it later.
+// SUITE_MODULES picks the modules on any network: a comma-separated list, or "none".
 //
 // Firestore fields (contracts/<network>):
 //   jurisdictionFactory  the core factory (the indexer watches its NewDaoCreated)
 //   moduleCatalog        modules, versions and metadata (werule lists modules from it)
 //   moduleProcessor      builds attach/detach proposals
-//   nativeProject, erc20Project   project implementations (the economy setup also holds them)
+//   nativeProject, erc20Project   project implementations (the economy setup also holds them; only
+//                                 with the economy module)
 //
 // Writes deployments/<ethereum|etherlink-shadownet|base-sepolia|sepolia|localhost>-jurisdiction.json, and merges the addresses into
 // the werule indexer's network file deployments/networks/<Name>.json (scripts/lib/network-file.js),
@@ -43,9 +47,11 @@ async function main() {
   console.log(`Jurisdiction suite on chain ${net.chainId}, deployer ${deployer.address}`);
   console.log(`Balance: ${ethers.formatEther(await ethers.provider.getBalance(deployer.address))}\n`);
 
-  // Content court is not on Ethereum mainnet for now (it can be published there later); SUITE_MODULES overrides
-  const modules = process.env.SUITE_MODULES ? process.env.SUITE_MODULES.split(",").map((m) => m.trim())
-    : net.chainId === 1n ? MODULES.filter((m) => m !== "content_court") : MODULES;
+  // Ethereum mainnet gets the core alone for now (modules are published there later); SUITE_MODULES overrides
+  const picked = (process.env.SUITE_MODULES || "").trim();
+  const modules = picked === "none" ? [] : picked ? picked.split(",").map((m) => m.trim()).filter(Boolean)
+    : net.chainId === 1n ? [] : MODULES;
+  console.log(`Modules: ${modules.join(", ") || "none (core only)"}`);
   const file = path.join(__dirname, "..", "deployments", `${netName.toLowerCase()}-jurisdiction.json`);
   // A failed deploy resumes from here on the next run (scripts/lib/modules.js openJournal); FRESH=1 starts over
   const journal = file.replace(/\.json$/, ".partial.json");
@@ -67,8 +73,7 @@ async function main() {
       jurisdictionFactory: await addr(s.jurisdictionFactory),
       moduleCatalog: await addr(s.catalog),
       moduleProcessor: await addr(s.processor),
-      nativeProject: await addr(s.nativeProject),
-      erc20Project: await addr(s.erc20Project),
+      ...(s.nativeProject ? { nativeProject: await addr(s.nativeProject), erc20Project: await addr(s.erc20Project) } : {}),
     },
     factories: {
       timelockImplementation: await addr(s.timelockImplementation),
