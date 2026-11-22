@@ -20,6 +20,17 @@ Deployed 2026-11-22 by `scripts/deploy-jurisdiction-suite.js` (networks `mainnet
 
 The deployer, `0x81926df0Cf2692764E4CbC02ef5e642897a930e1`, owns the catalog: it is the curator, the only address that can publish a module there. Indexing starts at block 26472905 (Ethereum), 97781306 (Polygon) and 58662710 (Etherlink). The network files are `deployments/networks/<Ethereum|Polygon|Etherlink>.json`, published to R2 for the werule indexer.
 
+### Testnets: Sepolia (11155111) and Etherlink Shadownet (127823)
+
+Both carry the full suite as of 2026-11-22, from the same code as the mainnet core, and both are indexed by the werule indexer and listed in werule (labelled as testnets).
+
+| Network | JurisdictionFactory | Modules in the catalog | Indexed from block |
+|---------|---------------------|------------------------|--------------------|
+| Sepolia | `0xC5D1667B2F05BCa586EDD76c9217d4720c4c7dd0` | economy, autonet | 12162359 |
+| Etherlink Shadownet | `0xAE13374CABcD99B1e7DCB9bC878ceA09Bb7c4419` | economy, content_court, autonet | 7509736 |
+
+The other addresses are in `deployments/<sepolia|etherlink-shadownet>-jurisdiction.json` and in the network files. Base Sepolia (84532) holds a suite at the Shadownet addresses that nothing uses: its network file is not published and werule does not list it. The section below describes the earlier Shadownet suite and is kept for reference.
+
 ### Etherlink Shadownet (chainId 127823)
 
 > **Pre-modules suite, pending redeploy.** The live Shadownet contracts below are the suite deployed 2026-10-13, before the [module](modules.md) refactor: per-kind factories (StandardFactory family, TrustlessFactory with EconomyFactory) that no longer exist in this repo. A redeploy with `scripts/deploy-jurisdiction-suite.js` replaces them with JurisdictionFactory, ModuleCatalog, ModuleProcessor and the module setups, under the new Firestore fields listed below.
