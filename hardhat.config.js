@@ -47,6 +47,27 @@ module.exports = {
       accounts: MAINNET_PRIVATE_KEY ? [`0x${MAINNET_PRIVATE_KEY}`] : [],
       timeout: 600000,
     },
+    // The other mainnets the suite is deployed on, from the same key (so a fresh key gives the suite the
+    // same addresses on every chain). POLYGON_RPC, ARBITRUM_RPC and ETHERLINK_RPC override the RPC
+    polygon: {
+      url: process.env.POLYGON_RPC || (INFURA ? `https://polygon-mainnet.infura.io/v3/${INFURA}` : "https://polygon-bor-rpc.publicnode.com"),
+      chainId: 137,
+      accounts: MAINNET_PRIVATE_KEY ? [`0x${MAINNET_PRIVATE_KEY}`] : [],
+      timeout: 600000,
+    },
+    arbitrum: {
+      url: process.env.ARBITRUM_RPC || (INFURA ? `https://arbitrum-mainnet.infura.io/v3/${INFURA}` : "https://arb1.arbitrum.io/rpc"),
+      chainId: 42161,
+      accounts: MAINNET_PRIVATE_KEY ? [`0x${MAINNET_PRIVATE_KEY}`] : [],
+      timeout: 600000,
+    },
+    // Etherlink mainnet for the suite (etm below is the older network entry, on the older key)
+    etherlink: {
+      url: process.env.ETHERLINK_RPC || "https://node.mainnet.etherlink.com",
+      chainId: 42793,
+      accounts: MAINNET_PRIVATE_KEY ? [`0x${MAINNET_PRIVATE_KEY}`] : [],
+      timeout: 600000,
+    },
     et: {
       url: `https://node.ghostnet.etherlink.com`,
       chainId: 128123,
@@ -71,7 +92,7 @@ module.exports = {
     },
   },
   // Explorer verification (scripts/lib/verify.js). Etherscan's V2 API takes one key for every chain it
-  // serves (Ethereum and Base, mainnet and testnets); Blockscout and Sourcify need none.
+  // serves (Ethereum, Polygon, Arbitrum and Base); Blockscout and Sourcify need none.
   etherscan: {
     apiKey: ETHERSCAN_API_KEY || "",
   },

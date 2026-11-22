@@ -25,6 +25,12 @@ const CHAINS = {
                 nativeCurrency: "ETH", symbol: "ETH", blockExplorer: "https://sepolia.etherscan.io" },
     1: { name: "Ethereum", rpc: "https://ethereum-rpc.publicnode.com",
          nativeCurrency: "ETH", symbol: "ETH", blockExplorer: "https://etherscan.io" },
+    137: { name: "Polygon", rpc: "https://polygon-bor-rpc.publicnode.com",
+           nativeCurrency: "POL", symbol: "POL", blockExplorer: "https://polygonscan.com" },
+    42161: { name: "Arbitrum", rpc: "https://arb1.arbitrum.io/rpc",
+             nativeCurrency: "ETH", symbol: "ETH", blockExplorer: "https://arbiscan.io" },
+    42793: { name: "Etherlink", rpc: "https://node.mainnet.etherlink.com",
+             nativeCurrency: "XTZ", symbol: "XTZ", blockExplorer: "https://explorer.etherlink.com" },
 };
 
 function chainInfo(chainId) {

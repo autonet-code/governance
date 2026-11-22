@@ -4,7 +4,9 @@
 // implementation's verified source, so nothing is verified per DAO.
 //
 // Etherscan through its V2 API (one key for every chain it serves: config.js ETHERSCAN_API_KEY),
-// Blockscout and Sourcify without a key. Failures are reported, never thrown: a deploy doesn't stop
+// Blockscout and Sourcify without a key. By default a chain is verified on one explorer: Etherscan
+// where it serves the chain, else Blockscout (Etherlink). VERIFY_SERVICES names others
+// (etherscan,blockscout,sourcify). Failures are reported, never thrown: a deploy doesn't stop
 // because an explorer is slow, and scripts/verify-suite.js retries from the deployments file
 // (already verified contracts are skipped).
 
@@ -16,7 +18,7 @@ const { Sourcify } = require("@nomicfoundation/hardhat-verify/sourcify");
 const { builtinChains: BLOCKSCOUT_BUILTIN } = require("@nomicfoundation/hardhat-verify/internal/blockscout.chain-config");
 
 const AUTONET = path.join(__dirname, "..", "..", "test", "fixtures", "autonet");
-const ETHERSCAN = new Set([1, 11155111, 8453, 84532]);
+const ETHERSCAN = new Set([1, 11155111, 8453, 84532, 137, 42161]);
 const BLOCKSCOUT = new Set([1, 11155111, 8453, 84532, 42793, 127823]);
 // Explorers index a new contract a little after it lands; these errors mean "not yet", so retry
 // (a public explorer API also answers 429 when busy, which the plugin reports as a failed request)
@@ -75,9 +77,12 @@ async function verifyAll(hre, contracts, { log = console.log, attempts = 6, wait
     if (ETHERSCAN.has(chainId) && hre.config.etherscan.apiKey) services.push(["etherscan", "verify:etherscan", true]);
     if (BLOCKSCOUT.has(chainId)) services.push(["blockscout", "verify:blockscout", false]);
     services.push(["sourcify", "verify:sourcify", false]);
-    // VERIFY_SERVICES=etherscan (comma-separated) verifies on those explorers only
-    const only = process.env.VERIFY_SERVICES ? process.env.VERIFY_SERVICES.split(",").map((x) => x.trim()) : null;
-    if (only) services.splice(0, services.length, ...services.filter((s) => only.includes(s[0])));
+    // VERIFY_SERVICES=etherscan,blockscout (comma-separated) verifies on those explorers only. Without it,
+    // on the first explorer above alone: the hosted Blockscout answers 429 to a run of requests and the
+    // plugin's Sourcify API is gone, and each failure is retried for two minutes per contract
+    const only = process.env.VERIFY_SERVICES ? process.env.VERIFY_SERVICES.split(",").map((x) => x.trim())
+        : [services[0][0]];
+    services.splice(0, services.length, ...services.filter((s) => only.includes(s[0])));
     log(`\nVerifying ${contracts.length} contracts on ${services.map((s) => s[0]).join(", ")} (chain ${chainId})`);
 
     const results = [];
