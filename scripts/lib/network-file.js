@@ -25,8 +25,10 @@ const CHAINS = {
                 nativeCurrency: "ETH", symbol: "ETH", blockExplorer: "https://sepolia.etherscan.io" },
     1: { name: "Ethereum", rpc: "https://ethereum-rpc.publicnode.com",
          nativeCurrency: "ETH", symbol: "ETH", blockExplorer: "https://etherscan.io" },
+    // blockHeadroom: the werule indexer reads Polygon's events 30 blocks (about a minute) behind the head,
+    // since its recent blocks can be replaced
     137: { name: "Polygon", rpc: "https://polygon-bor-rpc.publicnode.com",
-           nativeCurrency: "POL", symbol: "POL", blockExplorer: "https://polygonscan.com" },
+           nativeCurrency: "POL", symbol: "POL", blockExplorer: "https://polygonscan.com", blockHeadroom: 30 },
     42161: { name: "Arbitrum", rpc: "https://arb1.arbitrum.io/rpc",
              nativeCurrency: "ETH", symbol: "ETH", blockExplorer: "https://arbiscan.io" },
     42793: { name: "Etherlink", rpc: "https://node.mainnet.etherlink.com",
@@ -69,6 +71,7 @@ function writeNetworkFile({ chainId, hardhatUrl, fromBlock, fields }) {
         nativeCurrency: cur.nativeCurrency || c.nativeCurrency,
         symbol: cur.symbol || c.symbol,
         blockExplorer: cur.blockExplorer || c.blockExplorer,
+        ...(c.blockHeadroom ? { blockHeadroom: cur.blockHeadroom || c.blockHeadroom } : {}),
         ...fields,
     };
     if (fromBlock !== undefined) out.fromBlock = Number(fromBlock);
