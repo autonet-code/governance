@@ -4,6 +4,22 @@ Addresses, build commands, deploy scripts and the local end-to-end harnesses. AP
 
 ## Deployed addresses
 
+### Mainnets: Ethereum (1), Polygon (137), Etherlink (42793)
+
+Deployed 2026-11-22 by `scripts/deploy-jurisdiction-suite.js` (networks `mainnet`, `polygon`, `etherlink`), **core only**: the catalog is empty, and the curator publishes modules in it later ([modules.md](modules.md)). The deployer was a new key that sent the same seven transactions on each chain, so the addresses are the same on all three. Arbitrum One (network `arbitrum`) is prepared and not deployed yet.
+
+| Contract | Field | Address |
+|----------|-------|---------|
+| JurisdictionFactory | `jurisdictionFactory` | `0xAF47F40E996a81b6F818BD6fA354CF60e082b05A` |
+| ModuleCatalog | `moduleCatalog` | `0x1FF61027a41453051A23b1Ec92f57a7BBAa9b7aF` |
+| ModuleProcessor | `moduleProcessor` | `0x606e6B5BD4E0d41640D9eE2331A454D4fCda3CaB` |
+| JurisdictionTimelock implementation | `timelockImplementation` | `0xe8a1bD16E7Fb707B172A5110c1E8C96D959550c7` |
+| Registry implementation | `registryImplementation` | `0xa20d87717e602B2F82e34D4158c4E8f76385EFD5` |
+| RepToken implementation | `tokenImplementation` | `0xB93Fa44eEb4F54447Ca9d6613190f9bA5E9fcbAA` |
+| HomebaseDAO implementation | `governorImplementation` | `0x807c40A5896FE426E3e1a7C45c404D8476035723` |
+
+The deployer, `0x81926df0Cf2692764E4CbC02ef5e642897a930e1`, owns the catalog: it is the curator, the only address that can publish a module there. Indexing starts at block 26472905 (Ethereum), 97781306 (Polygon) and 58662710 (Etherlink). The network files are `deployments/networks/<Ethereum|Polygon|Etherlink>.json`, published to R2 for the werule indexer.
+
 ### Etherlink Shadownet (chainId 127823)
 
 > **Pre-modules suite, pending redeploy.** The live Shadownet contracts below are the suite deployed 2026-10-13, before the [module](modules.md) refactor: per-kind factories (StandardFactory family, TrustlessFactory with EconomyFactory) that no longer exist in this repo. A redeploy with `scripts/deploy-jurisdiction-suite.js` replaces them with JurisdictionFactory, ModuleCatalog, ModuleProcessor and the module setups, under the new Firestore fields listed below.
@@ -44,7 +60,11 @@ Autonet satellites on Shadownet (vault, REP claim, Substrate) are recorded in ea
 | Name | Chain ID | RPC | Status |
 |------|----------|-----|--------|
 | `ets` | 127823 | `https://node.shadownet.etherlink.com` | **Current testnet** |
-| `etm` | 42793 | `https://node.mainnet.etherlink.com` | Mainnet |
+| `mainnet` | 1 | Infura | Ethereum mainnet, core suite |
+| `polygon` | 137 | Infura | Polygon mainnet, core suite |
+| `arbitrum` | 42161 | Infura | Arbitrum One, prepared |
+| `etherlink` | 42793 | `https://node.mainnet.etherlink.com` | Etherlink mainnet, core suite |
+| `etm` | 42793 | `https://node.mainnet.etherlink.com` | Etherlink mainnet on the older key |
 | `et` | 128123 | `https://node.ghostnet.etherlink.com` | Retired (Ghostnet) |
 | `baseSepolia` | 84532 | `https://sepolia.base.org` | Not in use |
 | `sepolia` | 11155111 | Infura | |
