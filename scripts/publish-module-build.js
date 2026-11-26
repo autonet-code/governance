@@ -1,13 +1,15 @@
 // Publishes a new build of a module: deploys a fresh setup and creates the next version in its repo
 // with the current modules/<name>/ metadata, in the latest release. The signer must own the repo.
-//   MODULE=economy CATALOG=0x... npx hardhat run scripts/publish-module-build.js --network <net>
+//   MODULE=economy CATALOG=0x... [PRIORITY_FEE_GWEI=.. MAX_FEE_GWEI=..] npx hardhat run scripts/publish-module-build.js --network <net>
 const { ethers } = require("hardhat");
 const { deployAutonetSetup, metadata, dataUri } = require("./lib/modules");
+const { applyFees } = require("./lib/fees");
 
 async function main() {
     const name = process.env.MODULE, catalogAddr = process.env.CATALOG;
     if (!name || !catalogAddr) throw new Error("set MODULE and CATALOG");
     const [signer] = await ethers.getSigners();
+    await applyFees(ethers, signer); // PRIORITY_FEE_GWEI, MAX_FEE_GWEI (scripts/lib/fees.js)
     const catalog = await ethers.getContractAt("ModuleCatalog", catalogAddr, signer);
     const repo = await ethers.getContractAt("ModuleRepo", await catalog.repoOf(name), signer);
     const latest = await repo.latestVersion();

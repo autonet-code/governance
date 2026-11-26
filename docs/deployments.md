@@ -29,6 +29,8 @@ Both carry the full suite as of 2026-11-22, from the same code as the mainnet co
 | Sepolia | `0xC5D1667B2F05BCa586EDD76c9217d4720c4c7dd0` | economy, autonet | 12162359 |
 | Etherlink Shadownet | `0xAE13374CABcD99B1e7DCB9bC878ceA09Bb7c4419` | economy, content_court, autonet | 7509736 |
 
+Autonet 1.2 (2026-11-26, no ATN: services and tool bonds in the value index's tokens, the REP floor) is the catalog's latest build on both, and werule installs the latest: setup `0x6dE3C6bFf54D08dcB7cFf9490989b147c506ffDA` on Sepolia, `0xAF71487A4cEF910fD027c47082088877b3681Ad6` on Shadownet. Jurisdictions that installed 1.1 keep its contracts.
+
 The other addresses are in `deployments/<sepolia|etherlink-shadownet>-jurisdiction.json` and in the network files. Base Sepolia (84532) holds a suite at the Shadownet addresses that nothing uses: its network file is not published and werule does not list it. The section below describes the earlier Shadownet suite and is kept for reference.
 
 ### Etherlink Shadownet (chainId 127823)
