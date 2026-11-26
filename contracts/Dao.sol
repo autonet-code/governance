@@ -27,7 +27,7 @@ import "./IOptionSource.sol";
 /// leader alone holds the super quorum, which no other option can then catch.
 ///
 /// Constitutional proposals: a proposal is protected, decided once when it is proposed, if any of its
-/// actions (see _isProtected) edits the Autonet charter, epoch rules, epoch target or ceiling, or REP floor, or the economy's REP rate, or
+/// actions (see _isProtected) edits the Autonet charter or epoch rules or the economy's REP rate or
 /// the token parities (jurisdiction.parity.*) in a registry, upgrades a proxy (upgradeToAndCall or upgradeTo on any target), sets the Substrate's
 /// anchorer (setAnchorer on any target), calls an approved option source for anything but its election
 /// call, loosens the Registry's spend guard (raises or removes a cap, shortens the window), calls the timelock, calls this governor (every governance-only setting: voting delay and period, proposal
@@ -79,11 +79,6 @@ contract HomebaseDAO is Initializable, GovernorUpgradeable, GovernorSettingsUpgr
     bytes32 private constant CHARTER_KEY = keccak256("jurisdiction.autonet.charter");
     bytes32 private constant EPOCH_RULES_KEY = keccak256("jurisdiction.autonet.epoch_rules");
     bytes32 private constant REP_RATE_KEY = keccak256("jurisdiction.economy.rep_rate_bps");
-    // The least REP an Autonet epoch's close mints: a standing REP mint, like the rate and the parities
-    bytes32 private constant REP_FLOOR_KEY = keccak256("jurisdiction.autonet.rep_floor");
-    // An epoch's length bounds: the floor mints once per epoch, so shortening epochs mints it faster
-    bytes32 private constant EPOCH_TARGET_KEY = keccak256("jurisdiction.autonet.epoch_target_value");
-    bytes32 private constant EPOCH_CEILING_KEY = keccak256("jurisdiction.autonet.epoch_ceiling_votes");
     bytes20 private constant PARITY_PREFIX = bytes20("jurisdiction.parity.");
     bytes8 private constant MODULES_PREFIX = bytes8("modules.");
     // The contract addresses every Autonet daemon reads at start: repointing one moves them all
@@ -204,8 +199,7 @@ contract HomebaseDAO is Initializable, GovernorUpgradeable, GovernorSettingsUpgr
         for (uint256 i = 0; i < keys.length; i++) {
             bytes memory kb = bytes(keys[i]);
             bytes32 k = keccak256(kb);
-            if (k == CHARTER_KEY || k == EPOCH_RULES_KEY || k == REP_RATE_KEY || k == REP_FLOOR_KEY || k == EPOCH_TARGET_KEY
-                || k == EPOCH_CEILING_KEY || k == SUBSTRATE_KEY
+            if (k == CHARTER_KEY || k == EPOCH_RULES_KEY || k == REP_RATE_KEY || k == SUBSTRATE_KEY
                 || k == REP_TOKEN_KEY || k == TOOL_BOND_KEY || k == DAO_KEY || k == TIMELOCK_KEY) return true;
             // Any key under jurisdiction.parity. (what each token is worth: the REP the Economy mints for it)
             // or modules. (the markers the processor attaches and detaches by)
