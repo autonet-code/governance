@@ -276,6 +276,7 @@ contract ToolBond is Initializable, ReentrancyGuardTransient {
     error TooEarly();
     error TooLate();
     error ZeroAmount();
+    error ZeroAddress();
     error NoWeight();
     error AlreadyCommitted();
     error BadReveal();
@@ -477,7 +478,8 @@ contract ToolBond is Initializable, ReentrancyGuardTransient {
         // Others paid it for reviews: what no round spent goes to the treasury, never the author (who
         // could otherwise unbond to take it back, or after a malware verdict keep it)
         if (bounty > 0) _payTreasury(b.token, bounty);
-        if (amount > 0) IERC20(b.token).safeTransfer(msg.sender, amount);
+        // The stake too: a token that pauses or freezes the author leaves it owed (payOut, payOutTo)
+        if (amount > 0) _pay(msg.sender, b.token, amount);
         emit Unbonded(digest, msg.sender, amount, bounty);
     }
 
@@ -499,14 +501,25 @@ contract ToolBond is Initializable, ReentrancyGuardTransient {
 
     // ── Payments ─────────────────────────────────────────────────────────────
 
-    /// @notice Pay `account` what it is owed in `token`: bounty parts whose transfer failed when they
-    ///         were claimed. Anyone can trigger it; the tokens only go to the account.
+    /// @notice Pay `account` what it is owed in `token`: bounty parts, or a withdrawn stake, whose
+    ///         transfer failed. Anyone can trigger it; the tokens only go to the account.
     function payOut(address account, address token) external nonReentrant {
+        _payOwed(account, token, account);
+    }
+
+    /// @notice The caller's own owed `token`, paid to `to`: for an account the token refuses to pay
+    ///         (a frozen or blocklisted address).
+    function payOutTo(address token, address to) external nonReentrant {
+        if (to == address(0)) revert ZeroAddress();
+        _payOwed(msg.sender, token, to);
+    }
+
+    function _payOwed(address account, address token, address to) private {
         uint256 a = owed[account][token];
         if (a == 0) revert NothingToClaim();
         owed[account][token] = 0;
-        IERC20(token).safeTransfer(account, a);
-        emit PaidOut(account, token, a);
+        IERC20(token).safeTransfer(to, a);
+        emit PaidOut(to, token, a);
     }
 
     /// @notice Pay the treasury what it is owed in `token`: slashed stakes, and unspent bounties whose

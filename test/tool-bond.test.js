@@ -315,6 +315,29 @@ describe("ToolBond", function () {
             await bond.payTreasury(P);
             expect(await paused.balanceOf(treasury)).to.equal(MIN_STAKE + USD(50));
         });
+
+        it("a withdraw while the token is paused leaves the stake owed, paid later by payOut or payOutTo", async function () {
+            const paused = await indexToken(6, PARITY_ONE, "PausableToken", []);
+            const P = await paused.getAddress();
+            await fund(author, USD(500), paused);
+            await bond.connect(author).bond(D2, P, MIN_STAKE);
+            await bond.connect(author).requestUnbond(D2);
+            await time.increase(PARAMS.unbondDelay + 1);
+            await paused.setPaused(true);
+            await expect(bond.connect(author).withdraw(D2))
+                .to.emit(bond, "PayDeferred").withArgs(author.address, P, MIN_STAKE)
+                .and.to.emit(bond, "Unbonded").withArgs(D2, author.address, MIN_STAKE, 0);
+            expect(await bond.owed(author.address, P)).to.equal(MIN_STAKE);
+            expect((await bond.bonds(D2)).stake).to.equal(0);
+            await paused.setPaused(false);
+            // An author the token refuses can have it paid elsewhere; only its own owed amount
+            await expect(bond.connect(author).payOutTo(P, ethers.ZeroAddress)).to.be.revertedWithCustomError(bond, "ZeroAddress");
+            await expect(bond.connect(outsider).payOutTo(P, outsider.address)).to.be.revertedWithCustomError(bond, "NothingToClaim");
+            await expect(bond.connect(author).payOutTo(P, a2.address))
+                .to.emit(bond, "PaidOut").withArgs(a2.address, P, MIN_STAKE);
+            expect(await paused.balanceOf(a2.address)).to.equal(MIN_STAKE);
+            expect(await bond.owed(author.address, P)).to.equal(0);
+        });
     });
 
     describe("bounty", function () {
@@ -411,7 +434,7 @@ describe("ToolBond", function () {
             await expect(bond.payTreasury(TOKEN)).to.be.revertedWithCustomError(bond, "NothingToClaim");
         });
 
-        it("a bounty part is paid in its claim, and owed for payOut when the token refuses the transfer", async function () {
+        it("a bounty part is paid to its household in its claim (a refused transfer: the paused token test)", async function () {
             await registry.editRegistry(GATE, "10000");
             await bond.connect(author).addBounty(DIGEST, USD(100));
             const epoch = await agreeingRound();

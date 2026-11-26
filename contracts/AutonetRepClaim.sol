@@ -6,7 +6,9 @@ import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Ini
 /// @notice The read surface of the autonet Substrate this claim depends on. `earnedValue` is each
 ///         earner's cumulative REP value from the tool pools, in 6-decimal value units, and only grows:
 ///         the Substrate adds a claim's token amounts at the parities stored when its epoch was
-///         anchored, so it is bounded by the fees the pools collected. Service revenue earns no REP.
+///         anchored, plus each leaf's seed of the REP floor, capped per epoch at the floor stored at
+///         the anchor before. So it is bounded by the fees the pools collected plus at most one floor
+///         per anchored epoch. Service revenue earns no REP.
 interface ISubstrateEarnings {
     function earnedValue(address earner) external view returns (uint256);
     function isRegistered(address agent) external view returns (bool);
