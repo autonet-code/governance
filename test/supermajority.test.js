@@ -60,13 +60,16 @@ describe("Supermajority for constitutional proposals", function () {
             j = await dao();
         });
 
-        it("registry edits of the charter, the epoch rules, the REP rate or the daemons' contract addresses, through either edit function", async function () {
+        it("registry edits of the charter, the epoch rules, the REP rate, the REP floor or the daemons' contract addresses, through either edit function", async function () {
             const r = j.registry.interface;
             expect(await bpsOf(j, j.core.registry, r.encodeFunctionData("editRegistry", [CHARTER, "{}"]), "c1")).to.equal(6667n);
             expect(await bpsOf(j, j.core.registry, r.encodeFunctionData("editRegistry", [RULES, "3"]), "r1")).to.equal(6667n);
             expect(await bpsOf(j, j.core.registry, r.encodeFunctionData("batchEditRegistry", [["a", RULES], ["1", "3"]]), "b1")).to.equal(6667n);
             expect(await bpsOf(j, j.core.registry, r.encodeFunctionData("editRegistry", ["jurisdiction.economy.rep_rate_bps", "10000"]), "rr1")).to.equal(6667n);
             expect(await bpsOf(j, j.core.registry, r.encodeFunctionData("batchEditRegistry", [["a", "jurisdiction.economy.rep_rate_bps"], ["1", "5000"]]), "rr2")).to.equal(6667n);
+            // The Autonet REP floor mints REP every epoch, like the rate
+            expect(await bpsOf(j, j.core.registry, r.encodeFunctionData("editRegistry", ["jurisdiction.autonet.rep_floor", "1000"]), "rf1")).to.equal(6667n);
+            expect(await bpsOf(j, j.core.registry, r.encodeFunctionData("batchEditRegistry", [["a", "jurisdiction.autonet.rep_floor"], ["1", "0"]]), "rf2")).to.equal(6667n);
             // The contract addresses every Autonet daemon reads at start
             for (const name of ["substrate", "rep_token", "tool_bond", "dao", "timelock"]) {
                 const key = `jurisdiction.autonet.${name}`;

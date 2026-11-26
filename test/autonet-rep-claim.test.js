@@ -21,14 +21,16 @@ describe("AutonetRepClaim", function () {
     let epoch = 0;
     // Pool earnings: collect enough fees to fund the pool, close that window, then anchor a
     // single-leaf root paying (agent, amount of USDC) and claim it
-    async function earnPool(agent, amount) {
+    // `seed` is the leaf's part of the REP floor's top-up (value units), capped at the floor the
+    // Substrate stored at the window anchor
+    async function earnPool(agent, amount, seed = 0n) {
         // 2.5% fee, all of it to the tool pool (no treasury)
         await payForService(substrate, usdc, deployer, stranger.address, amount * 40n, ethers.id(`fee-${epoch}`));
         await submitAnchor(substrate, agentA, `window-${++epoch}`);
         const id = `epoch-${epoch}`;
-        await submitAnchor(substrate, agentA, id, claimLeaf(agent.address, [USDC], [amount]));
+        await submitAnchor(substrate, agentA, id, claimLeaf(agent.address, [USDC], [amount], seed));
         // Anyone submits the claim (the daemon's operator key); the pool's tokens and the value go to the leaf's earner
-        await substrate.connect(stranger).claim(agent.address, ethers.id(id), [USDC], [amount], []);
+        await substrate.connect(stranger).claim(agent.address, ethers.id(id), [USDC], [amount], seed, []);
     }
     // Service revenue: the deployer pays the agent, which receives the net
     async function earnService(agent, gross) {
@@ -91,8 +93,9 @@ describe("AutonetRepClaim", function () {
     it("claims pool earnings, scaling value units 1e6 -> REP 1e18 (x1e12)", async function () {
         // The agent earned 5 USDC from the pool: 5 value units.
         await earnPool(agentA, 5n * ONE);
-        expect(await usdc.balanceOf(await substrate.getAddress())).to.be.greaterThan(0n);
-        expect(await substrate.owed(agentA.address, USDC)).to.equal(5n * ONE);
+        // The claim paid the pool's USDC to the agent in the same transaction
+        expect(await usdc.balanceOf(agentA.address)).to.equal(5n * ONE);
+        expect(await substrate.owed(agentA.address, USDC)).to.equal(0);
 
         const expectedRep = 5n * ONE * REP_PER_VALUE_BASE; // == 5e18
         expect(await claim.claimable(agentA.address)).to.equal(expectedRep);
@@ -114,6 +117,21 @@ describe("AutonetRepClaim", function () {
         expect(await repToken.balanceOf(agentA.address)).to.equal(ethers.parseEther("3"));
         await earnService(agentA, 8n * ONE);
         await expect(claim.claim(agentA.address)).to.be.revertedWithCustomError(claim, "NothingToClaim");
+    });
+
+    it("the REP floor: a close's seed is minted with the fee earnings, never more than the floor per epoch", async function () {
+        // 10 REP floor, constitutional in the DAO; the Substrate stores it in value units at each anchor
+        await registry.connect(timelock).editRegistry("jurisdiction.autonet.rep_floor", ethers.parseEther("10").toString());
+        // 2 units of fees, so the close seeds 8 to reach the floor
+        await earnPool(agentA, 2n * ONE, 8n * ONE);
+        expect(await substrate.seededValue(agentA.address)).to.equal(8n * ONE);
+        await claim.claim(agentA.address);
+        expect(await repToken.balanceOf(agentA.address)).to.equal(ethers.parseEther("10"));
+        // A leaf seeding past the floor (a bad anchor) is cut to it
+        await earnPool(agentB, 1n * ONE, 50n * ONE);
+        expect(await substrate.seededValue(agentB.address)).to.equal(10n * ONE);
+        await claim.claim(agentB.address);
+        expect(await repToken.balanceOf(agentB.address)).to.equal(ethers.parseEther("11"));
     });
 
     it("scales fractional earnings exactly (no truncation)", async function () {

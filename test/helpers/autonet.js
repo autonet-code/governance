@@ -7,11 +7,13 @@ function autonet(name, signer) {
 }
 
 // An earner's claim leaf in an anchor's root: the amounts it takes of each token's pool, tokens in
-// ascending order. As a single-leaf tree it is the root, and the proof is empty.
+// ascending order, and its seed (6-decimal value units: its part of the REP floor's top-up, capped per
+// epoch at the floor the Substrate stored at the previous anchor). As a single-leaf tree it is the
+// root, and the proof is empty.
 const CLAIM_TAG = ethers.id("autonet.claim");
-function claimLeaf(earner, tokens, amounts) {
+function claimLeaf(earner, tokens, amounts, seed = 0n) {
     const inner = ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(
-        ["bytes32", "address", "address[]", "uint256[]"], [CLAIM_TAG, earner, tokens, amounts]));
+        ["bytes32", "address", "address[]", "uint256[]", "uint256"], [CLAIM_TAG, earner, tokens, amounts, seed]));
     return ethers.keccak256(inner);
 }
 

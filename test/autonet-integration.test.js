@@ -115,8 +115,11 @@ describe("Autonet integration (real Substrate and ServiceMarket)", function () {
         // A parity edit after the anchor changes nothing: the claim is valued at the anchor's parity
         await govern([registryAddr], [registry.interface.encodeFunctionData("editRegistry",
             [`jurisdiction.parity.${U.toLowerCase()}`, (10n * PARITY).toString()])], "USDC parity x10");
-        await substrate.connect(outsider).claim(agent.address, ethers.id("epoch-1"), [U], [USDC(1)], []);
+        // The claim pays the tokens to the earner in the same transaction (only the earner can receive them)
+        const before = await usdc.balanceOf(agent.address);
+        await substrate.connect(outsider).claim(agent.address, ethers.id("epoch-1"), [U], [USDC(1)], 0, []);
         expect(await substrate.earnedValue(agent.address)).to.equal(2_000_000n);
+        expect(await usdc.balanceOf(agent.address)).to.equal(before + USDC(1));
 
         await repClaim.claim(agent.address);
         expect(await repToken.balanceOf(agent.address)).to.equal(ethers.parseEther("2"));
@@ -124,17 +127,12 @@ describe("Autonet integration (real Substrate and ServiceMarket)", function () {
         // 2 plus the member's delegated 1000
         expect(await repToken.delegates(agent.address)).to.equal(agent.address);
         expect(await repToken.getVotes(agent.address)).to.equal(ethers.parseEther("1002"));
-
-        // The tokens leave by withdraw, to the earner only
-        const before = await usdc.balanceOf(agent.address);
-        await substrate.connect(outsider).withdraw(agent.address, U);
-        expect(await usdc.balanceOf(agent.address)).to.equal(before + USDC(1));
     });
 
     it("refuses a claim beyond the pool even when the anchored root allows it", async function () {
         // No fees since epoch-1: only 0.25 USDC of the pool is left
         await anchorByProposal("epoch-2", claimLeaf(agent.address, [U], [USDC(1)]));
-        await expect(substrate.claim(agent.address, ethers.id("epoch-2"), [U], [USDC(1)], []))
+        await expect(substrate.claim(agent.address, ethers.id("epoch-2"), [U], [USDC(1)], 0, []))
             .to.be.revertedWithCustomError(substrate, "PoolExceeded");
     });
 

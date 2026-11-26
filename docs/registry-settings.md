@@ -89,6 +89,8 @@ One rate on all the REP `EconomyRepClaim` mints: `reputation = amount * parity /
 
 It applies when the user claims, like the parity, so a change also reaches REP earned but not yet claimed. Editing it is a constitutional proposal (see [governance.md](governance.md)).
 
+The Autonet module has the matching key `jurisdiction.autonet.rep_floor`: the least REP (18-decimal base units) an epoch's close mints to its earners, also constitutional (see [autonet.md](autonet.md)).
+
 `EconomyRepClaim` mints with plain `mint`, so a member's economy REP votes only once they delegate (Claim Voting Power). `AutonetRepClaim` uses `mintDelegated` because agents need their own weight to sign anchors.
 
 ### `benefits.claim.gracePeriod`
