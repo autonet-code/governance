@@ -203,6 +203,9 @@ describe("ToolBond", function () {
         it("values an 18-decimal token at its parity: 1 DAI at 1e18 is one unit", async function () {
             const dai = await indexToken(18, 10n ** 18n);
             await fund(author, ethers.parseEther("500"), dai);
+            // Less than one value base unit (1e12 wei of DAI) is dust, not a stranger to the index
+            await expect(bond.connect(author).bond(D2, await dai.getAddress(), 10n ** 12n - 1n))
+                .to.be.revertedWithCustomError(bond, "DustAmount");
             await bond.connect(author).bond(D2, await dai.getAddress(), ethers.parseEther("99"));
             expect(await bond.isBonded(D2)).to.equal(false);
             await bond.connect(author).bond(D2, await dai.getAddress(), ethers.parseEther("1"));
@@ -242,6 +245,41 @@ describe("ToolBond", function () {
             await time.increase(PARAMS.unbondDelay + 1);
             await bond.connect(author).withdraw(D2);
             expect(await usdt.balanceOf(author.address)).to.equal(MIN_STAKE);
+        });
+
+        it("a round's bounty parts are owed in the token it finalized in, even after the bond moves to another token", async function () {
+            // Another tool's USDC stake sits in the same contract
+            await fund(author, USD(500));
+            await bond.connect(author).bond(D2, TOKEN, MIN_STAKE);
+            await registry.editRegistry("jurisdiction.autonet.mint_gate_rep_bps", "10000");
+            await bond.connect(outsider).addBounty(D2, USD(100));
+            const epoch = await epochWith([[a1, [clean(D2)]], [a2, [clean(D2)]]]);
+            await bond.finalize(D2, epoch, 10);
+            expect((await bond.roundBounty(D2, epoch)).token).to.equal(TOKEN);
+            // Nobody claims yet; the author leaves and bonds again in an 18-decimal token
+            await bond.connect(author).requestUnbond(D2);
+            await time.increase(PARAMS.unbondDelay + 1);
+            await bond.connect(author).withdraw(D2);
+            const dai = await indexToken(18, 10n ** 18n);
+            await fund(author, ethers.parseEther("500"), dai);
+            await bond.connect(author).bond(D2, await dai.getAddress(), ethers.parseEther("100"));
+            // The parts are still USDC, paid out of the round's own USDC
+            await bond.claim(D2, epoch, a1.address);
+            await bond.claim(D2, epoch, a2.address);
+            expect(await bond.owed(a1.address, TOKEN)).to.equal(USD(30));
+            expect(await bond.owed(a2.address, TOKEN)).to.equal(USD(20));
+            expect(await bond.owed(a1.address, await dai.getAddress())).to.equal(0);
+            await bond.payOut(a1.address, TOKEN);
+            await bond.payOut(a2.address, TOKEN);
+            // The other tool's stake is whole: it withdraws in full
+            await bond.connect(author).requestUnbond(DIGEST);
+            await time.increase(PARAMS.unbondDelay + 1);
+            const before = await usdc.balanceOf(author.address);
+            await bond.connect(author).withdraw(DIGEST);
+            expect(await usdc.balanceOf(author.address) - before).to.equal(MIN_STAKE);
+            await bond.payTreasury(TOKEN);
+            // What remains in USDC is exactly the unspent bounty the treasury was paid: nothing else
+            expect(await usdc.balanceOf(await bond.getAddress())).to.equal(0);
         });
 
         it("a paused token holds up only its own payout, never a verdict or a claim", async function () {

@@ -14,6 +14,7 @@ interface IToolBondSubstrate {
     /// The value of `amount` of `token` at today's index, in 6-decimal units; 0 when the token is not
     /// in the index or its decimals are outside 6..18
     function valueOf(address token, uint256 amount) external view returns (uint256);
+    function acceptsToken(address token) external view returns (bool);
     function anchorCount() external view returns (uint256);
     function anchorTimestamp(uint256 index) external view returns (uint256);
     function anchorRoot(uint256 index) external view returns (bytes32);
@@ -154,6 +155,7 @@ contract ToolBond is Initializable, ReentrancyGuardTransient {
         uint256 bountyNeed;        // REP a tool needs to conclude, at the epoch's supply
         uint256 bountyWin;         // sum of REP x accuracy of the reviews taking a part
         uint256 bountyPool;        // the bounty the round pays out
+        address bountyToken;       // the token the bounty was in when the round started finalizing
         Review[] reviews;
     }
 
@@ -277,6 +279,7 @@ contract ToolBond is Initializable, ReentrancyGuardTransient {
     error BadParams();
     error MalwareSuspected();
     error NotInIndex();
+    error DustAmount();          // a deposit of an index token too small to be worth one value base unit
     error WrongToken();
     error ShortReceipt(uint256 expected, uint256 received);
 
@@ -341,12 +344,13 @@ contract ToolBond is Initializable, ReentrancyGuardTransient {
     }
 
     /// @notice A round's bounty: the tool's bounty when it started finalizing, the REP a tool needs to
-    ///         conclude, the REP x accuracy taking a part, and what the round pays out once Done
+    ///         conclude, the REP x accuracy taking a part, what the round pays out once Done, and the token
+    ///         it pays in
     function roundBounty(bytes32 digest, uint256 epoch) external view returns (
-        uint256 base, uint256 need, uint256 win, uint256 pool
+        uint256 base, uint256 need, uint256 win, uint256 pool, address token
     ) {
         Round storage r = _rounds[digest][epoch];
-        return (r.bountyBase, r.bountyNeed, r.bountyWin, r.bountyPool);
+        return (r.bountyBase, r.bountyNeed, r.bountyWin, r.bountyPool, r.bountyToken);
     }
 
     /// @notice Whether a Registry sanction is in force on [account]: `sanction.<address>` (lowercase) is
@@ -423,7 +427,10 @@ contract ToolBond is Initializable, ReentrancyGuardTransient {
             b.value = 0;
         }
         uint256 value = substrate.valueOf(token, amount);
-        if (value == 0) revert NotInIndex();
+        if (value == 0) {
+            if (!substrate.acceptsToken(token)) revert NotInIndex();
+            revert DustAmount();
+        }
         b.author = msg.sender;
         // Fixed at the first bond: a later owner rotation and top-up can't move the liability
         if (bondHousehold[digest] == address(0)) bondHousehold[digest] = _household(msg.sender);
@@ -573,6 +580,8 @@ contract ToolBond is Initializable, ReentrancyGuardTransient {
             // The round's bounty is the tool's balance now, so the order of reviews inside it doesn't matter
             r.stage = Stage.Finalizing;
             r.bountyBase = bonds[digest].bounty;
+            // Its parts are paid in this token, even if the bond later empties and takes another
+            r.bountyToken = bonds[digest].token;
             if (r.bountyBase > 0) r.bountyNeed = _registryBps(MINT_GATE_KEY, DEFAULT_MINT_GATE_BPS) * _epochs[epoch].supply / BPS;
         } else if (r.stage != Stage.Finalizing) {
             revert WrongStage();
@@ -624,7 +633,7 @@ contract ToolBond is Initializable, ReentrancyGuardTransient {
                 uint256 part = r.bountyPool * won / r.bountyWin;
                 if (part > 0) {
                     address household = householdOf(epoch, reviewer);
-                    owed[household][bonds[digest].token] += part;
+                    owed[household][r.bountyToken] += part;
                     emit BountyPaid(digest, epoch, household, part);
                 }
             }
