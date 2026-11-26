@@ -44,13 +44,13 @@ An internal audit and a test plan exist; both are kept private.
 | Claim too large to make | The REP claim reads spending project by project and can be made in ranges (`claimRange`), so a member who backed more projects than one transaction can read still claims; earnings are read per token | `EconomyRepClaim.claimRange`, `Economy.backedSpendings` |
 | Double withdrawal | Contractor payout is zeroed before transfer; backers are marked `contributorSettled`; deposits come back once, inside those two paths (the contractor's is sent when the project closes) | projects |
 | Non-standard ERC20s (no return value) | `Registry`, `Economy`, `ERC20Project`, `ToolBond` use `SafeERC20` | see caveats; `test/tool-bond.test.js` (`NoReturnToken`) |
-| Reentrancy | `Registry` (`transferETH`, `transferERC20`, `disburseEarmarked`) and every `ToolBond` function that moves tokens (`bond`, `addBounty`, `withdraw`, `payOut`, `payTreasury`) are `nonReentrant`. Project clones have no guard and follow checks-effects-interactions | |
+| Reentrancy | `Registry` (`transferETH`, `transferERC20`, `disburseEarmarked`) and every `ToolBond` function that moves tokens (`bond`, `addBounty`, `withdraw`, `claim`, `payOut`, `payTreasury`) are `nonReentrant`. Project clones have no guard and follow checks-effects-interactions | |
 
 ### Autonet satellites
 
 | Threat | Mitigation | Where |
 |--------|-----------|-------|
-| A frozen or paused token blocking a verdict | No ToolBond verdict or review claim moves a token: slashed stakes, unspent bounties and bounty parts are recorded as owed and paid by `payTreasury` and `payOut`, so a token that freezes an account holds up only that payment | `ToolBond`; `test/tool-bond.test.js` (`PausableToken`) |
+| A frozen or paused token blocking a verdict | No ToolBond verdict calls a token: slashed stakes are owed to the treasury and paid by `payTreasury`. Review claims and withdraws pay with a transfer that may fail without reverting, keeping a failed amount owed for `payOut` or `payTreasury`, so a token that freezes an account holds up only that payment | `ToolBond`; `test/tool-bond.test.js` (`PausableToken`) |
 | REP from a wrong or captured anchor | A claim's REP value is computed by the Substrate from its token amounts, which are capped by the fees each pool collected, at the parities stored when the epoch was anchored; nothing in the anchored leaf sets it | Substrate (autonet repo), `AutonetRepClaim` |
 | Parity mispricing | Parity is a Registry key editable only by a constitutional proposal. A tool bond keeps the value it was posted at, so a parity edit can't unbond existing tools; the cost is that a token that later loses its real value still backs its tools at the old value (the DAO's remedy is `designate`) | `Registry`, `ToolBond.bond` |
 | REP double count | `AutonetRepClaim` mints only the delta over a per-agent watermark on monotonic Substrate ledgers; `EconomyRepClaim` likewise per user and token | `claimedEarnings` (both), `EconomyRepClaim.claimedSpendings` |

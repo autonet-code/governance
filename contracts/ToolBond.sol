@@ -78,8 +78,10 @@ interface IToolBondRegistry {
 ///         reviewers having reached the conclusion threshold, with the share of its reviewing REP that
 ///         said yes. More than half settles at once: the author's bond loses that share to the treasury
 ///         and the bonding household's REP burns that share of `authorSlashBps`. A verdict moves no
-///         token: what the treasury and reviewers are owed is recorded and paid by separate calls
-///         (payTreasury, payOut), so a token that freezes an account never blocks a verdict or a claim.
+///         token: what it takes for the treasury is recorded and paid by payTreasury. A reviewer's part is
+///         paid in its claim, and the author's withdraw pays the treasury the unspent bounty, each with a
+///         transfer that may fail without reverting: a failed one stays owed (payOut, payTreasury), so a
+///         token that pauses or freezes an account never blocks a verdict, a claim or a withdraw.
 ///         The DAO, by ordinary proposal, can clear any malware verdict at any time (the REP burned
 ///         here goes back) or designate any bonded tool malware (its whole bond to the treasury).
 ///
@@ -239,9 +241,12 @@ contract ToolBond is Initializable, ReentrancyGuardTransient {
     event UnbondRequested(bytes32 indexed digest, uint256 availableAt);
     event Unbonded(bytes32 indexed digest, address indexed author, uint256 amount, uint256 bounty);
     event BountyAdded(bytes32 indexed digest, address indexed from, uint256 amount, uint256 bounty);
-    /// @notice A reviewer's part of a bounty, now owed to its household (paid by payOut)
+    /// @notice A reviewer's part of a bounty, credited to its household: paid at once (PaidOut), or owed
+    ///         for payOut when the transfer failed (PayDeferred)
     event BountyPaid(bytes32 indexed digest, uint256 indexed epoch, address indexed household, uint256 amount);
     event PaidOut(address indexed account, address indexed token, uint256 amount);
+    /// @notice A transfer that failed (a paused token, a frozen account): the amount stays owed
+    event PayDeferred(address indexed account, address indexed token, uint256 amount);
     event TreasuryPaid(address indexed token, uint256 amount);
     event EpochStarted(uint256 indexed epoch, bytes32 charterHash, bytes32[] axisIds, uint48 snapshot, uint256 supply,
         uint256 unscoredBps);
@@ -471,7 +476,7 @@ contract ToolBond is Initializable, ReentrancyGuardTransient {
         b.unbondRequestedAt = 0;
         // Others paid it for reviews: what no round spent goes to the treasury, never the author (who
         // could otherwise unbond to take it back, or after a malware verdict keep it)
-        if (bounty > 0) treasuryOwed[b.token] += bounty;
+        if (bounty > 0) _payTreasury(b.token, bounty);
         if (amount > 0) IERC20(b.token).safeTransfer(msg.sender, amount);
         emit Unbonded(digest, msg.sender, amount, bounty);
     }
@@ -494,8 +499,8 @@ contract ToolBond is Initializable, ReentrancyGuardTransient {
 
     // ── Payments ─────────────────────────────────────────────────────────────
 
-    /// @notice Pay `account` what it is owed in `token` (its bounty parts). Anyone can trigger it; the
-    ///         tokens only go to the account.
+    /// @notice Pay `account` what it is owed in `token`: bounty parts whose transfer failed when they
+    ///         were claimed. Anyone can trigger it; the tokens only go to the account.
     function payOut(address account, address token) external nonReentrant {
         uint256 a = owed[account][token];
         if (a == 0) revert NothingToClaim();
@@ -504,7 +509,8 @@ contract ToolBond is Initializable, ReentrancyGuardTransient {
         emit PaidOut(account, token, a);
     }
 
-    /// @notice Pay the treasury what it is owed in `token`: slashed stakes and unspent bounties. Anyone.
+    /// @notice Pay the treasury what it is owed in `token`: slashed stakes, and unspent bounties whose
+    ///         transfer failed at withdraw. Anyone.
     function payTreasury(address token) external nonReentrant {
         uint256 a = treasuryOwed[token];
         if (a == 0) revert NothingToClaim();
@@ -614,9 +620,10 @@ contract ToolBond is Initializable, ReentrancyGuardTransient {
         emit Finalized(digest, epoch, r.repPool);
     }
 
-    /// @notice A review's settlement: its share of the slashed REP, and its part of the bounty (owed to
-    ///         its household, paid by payOut). Anyone can claim it for the reviewer.
-    function claim(bytes32 digest, uint256 epoch, address reviewer) external {
+    /// @notice A review's settlement: its share of the slashed REP, and its part of the bounty, paid to
+    ///         its household in the same transaction (owed for payOut if the transfer fails). Anyone can
+    ///         claim it for the reviewer.
+    function claim(bytes32 digest, uint256 epoch, address reviewer) external nonReentrant {
         Round storage r = _rounds[digest][epoch];
         if (r.stage != Stage.Done) revert WrongStage();
         uint256 idx = _reviewIndex[digest][epoch][reviewer];
@@ -633,8 +640,8 @@ contract ToolBond is Initializable, ReentrancyGuardTransient {
                 uint256 part = r.bountyPool * won / r.bountyWin;
                 if (part > 0) {
                     address household = householdOf(epoch, reviewer);
-                    owed[household][r.bountyToken] += part;
                     emit BountyPaid(digest, epoch, household, part);
+                    _pay(household, r.bountyToken, part);
                 }
             }
         }
@@ -845,6 +852,27 @@ contract ToolBond is Initializable, ReentrancyGuardTransient {
         if (i == MALWARE) return int256(uint256(v.malware)) * 10000;
         int8 s = int8(uint8(v.scores[i - FIELDS]));
         return s == NO_SCORE ? int256(unscoredBps) : int256(s) * 100;
+    }
+
+    /// @dev Pays `amount` of `token` to `to` now, or, if the transfer fails (a paused token, a frozen
+    ///      account), keeps it owed for payOut. A failing token never blocks the call that pays.
+    function _pay(address to, address token, uint256 amount) private {
+        if (IERC20(token).trySafeTransfer(to, amount)) {
+            emit PaidOut(to, token, amount);
+        } else {
+            owed[to][token] += amount;
+            emit PayDeferred(to, token, amount);
+        }
+    }
+
+    /// @dev The treasury's due paid now, or owed for payTreasury if the transfer fails.
+    function _payTreasury(address token, uint256 amount) private {
+        if (IERC20(token).trySafeTransfer(address(registry), amount)) {
+            emit TreasuryPaid(token, amount);
+        } else {
+            treasuryOwed[token] += amount;
+            emit PayDeferred(address(registry), token, amount);
+        }
     }
 
     /// @dev Takes exactly `amount` of `token` from the caller: a token that delivers less (a cut on

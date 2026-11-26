@@ -264,21 +264,20 @@ describe("ToolBond", function () {
             await fund(author, ethers.parseEther("500"), dai);
             await bond.connect(author).bond(D2, await dai.getAddress(), ethers.parseEther("100"));
             // The parts are still USDC, paid out of the round's own USDC
+            const [b1, b2] = [await usdc.balanceOf(a1.address), await usdc.balanceOf(a2.address)];
             await bond.claim(D2, epoch, a1.address);
             await bond.claim(D2, epoch, a2.address);
-            expect(await bond.owed(a1.address, TOKEN)).to.equal(USD(30));
-            expect(await bond.owed(a2.address, TOKEN)).to.equal(USD(20));
-            expect(await bond.owed(a1.address, await dai.getAddress())).to.equal(0);
-            await bond.payOut(a1.address, TOKEN);
-            await bond.payOut(a2.address, TOKEN);
+            expect(await usdc.balanceOf(a1.address) - b1).to.equal(USD(30));
+            expect(await usdc.balanceOf(a2.address) - b2).to.equal(USD(20));
+            expect(await dai.balanceOf(a1.address)).to.equal(0);
             // The other tool's stake is whole: it withdraws in full
             await bond.connect(author).requestUnbond(DIGEST);
             await time.increase(PARAMS.unbondDelay + 1);
             const before = await usdc.balanceOf(author.address);
             await bond.connect(author).withdraw(DIGEST);
             expect(await usdc.balanceOf(author.address) - before).to.equal(MIN_STAKE);
-            await bond.payTreasury(TOKEN);
-            // What remains in USDC is exactly the unspent bounty the treasury was paid: nothing else
+            // Every USDC has left: both stakes, the parts and the unspent bounty (paid to the treasury at withdraw)
+            expect(await usdc.balanceOf(treasury)).to.equal(USD(50));
             expect(await usdc.balanceOf(await bond.getAddress())).to.equal(0);
         });
 
@@ -293,7 +292,8 @@ describe("ToolBond", function () {
             const epoch = await epochWith([[a1, [malware(D2)]], [a2, [malware(D2)]]]);
             await paused.setPaused(true);
             await bond.finalize(D2, epoch, 10);
-            await bond.claim(D2, epoch, a1.address);
+            await expect(bond.claim(D2, epoch, a1.address))
+                .to.emit(bond, "PayDeferred").withArgs(a1.address, P, USD(30));
             expect(await bond.owed(a1.address, P)).to.equal(USD(30));
             const index = await anchor(leaf(D2, 10000));
             await expect(bond.conclude(D2, index, 10000, [])).to.emit(bond, "MalwareSlashed");
@@ -304,6 +304,16 @@ describe("ToolBond", function () {
             await bond.payTreasury(P);
             expect(await paused.balanceOf(treasury)).to.equal(MIN_STAKE);
             await expect(bond.payOut(a1.address, P)).to.be.revertedWithCustomError(bond, "NothingToClaim");
+            // A withdraw while the token is paused: the unspent bounty is owed to the treasury, not lost
+            await bond.connect(author).requestUnbond(D2);
+            await time.increase(PARAMS.unbondDelay + 1);
+            await paused.setPaused(true);
+            await expect(bond.connect(author).withdraw(D2))
+                .to.emit(bond, "PayDeferred").withArgs(treasury, P, USD(50));
+            expect(await bond.treasuryOwed(P)).to.equal(USD(50));
+            await paused.setPaused(false);
+            await bond.payTreasury(P);
+            expect(await paused.balanceOf(treasury)).to.equal(MIN_STAKE + USD(50));
         });
     });
 
@@ -395,10 +405,23 @@ describe("ToolBond", function () {
             await expect(bond.connect(author).withdraw(DIGEST))
                 .to.emit(bond, "Unbonded").withArgs(DIGEST, author.address, MIN_STAKE, USD(7));
             expect(await usdc.balanceOf(author.address) - before).to.equal(MIN_STAKE);
-            expect(await bond.treasuryOwed(TOKEN)).to.equal(USD(7));
-            await expect(bond.connect(outsider).payTreasury(TOKEN)).to.emit(bond, "TreasuryPaid").withArgs(TOKEN, USD(7));
+            // Paid in the same transaction
             expect(await usdc.balanceOf(treasury)).to.equal(USD(7));
+            expect(await bond.treasuryOwed(TOKEN)).to.equal(0);
             await expect(bond.payTreasury(TOKEN)).to.be.revertedWithCustomError(bond, "NothingToClaim");
+        });
+
+        it("a bounty part is paid in its claim, and owed for payOut when the token refuses the transfer", async function () {
+            await registry.editRegistry(GATE, "10000");
+            await bond.connect(author).addBounty(DIGEST, USD(100));
+            const epoch = await agreeingRound();
+            await bond.finalize(DIGEST, epoch, 10);
+            const before = await usdc.balanceOf(a1.address);
+            await expect(bond.connect(outsider).claim(DIGEST, epoch, a1.address))
+                .to.emit(bond, "BountyPaid").withArgs(DIGEST, epoch, a1.address, USD(30))
+                .and.to.emit(bond, "PaidOut").withArgs(a1.address, TOKEN, USD(30));
+            expect(await usdc.balanceOf(a1.address) - before).to.equal(USD(30));
+            expect(await bond.owed(a1.address, TOKEN)).to.equal(0);
         });
     });
 
