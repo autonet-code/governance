@@ -23,7 +23,7 @@
  *   npx hardhat run scripts/deploy-autonet-jurisdiction.js --network ets
  *   Local, everything in one command on a running `npx hardhat node`, with 3-minute epochs possible
  *   (an anchor's lifecycle is the voting delay + period + timelock delay, 2 minutes here):
- *   VOTING_DELAY_SECS=60 VOTING_PERIOD_SECS=60 TIMELOCK_DELAY_SECS=0 EPOCH_TARGET_SHARE=1000  *     BOOTSTRAP=/ip4/127.0.0.1/tcp/4001/p2p/<relay id>  *     npx hardhat run scripts/deploy-autonet-jurisdiction.js --network localhost
+ *   VOTING_DELAY_SECS=60 VOTING_PERIOD_SECS=60 TIMELOCK_DELAY_SECS=0 EPOCH_TARGET_VALUE=1000000  *     BOOTSTRAP=/ip4/127.0.0.1/tcp/4001/p2p/<relay id>  *     npx hardhat run scripts/deploy-autonet-jurisdiction.js --network localhost
  *   Writes deployments/autonet-jurisdiction-<network>.json (OUT overrides the path).
  *
  * Environment (all optional):
@@ -37,8 +37,9 @@
  *   TOOLBOND_AUTHOR_SLASH_BPS (10000) TOOLBOND_REVIEWER_SHARE_BPS (4000) TOOLBOND_UNBOND_DELAY_SECS (30d)
  *   MEMBERS=0x..,0x..  AMOUNTS=<18dp>,<18dp>: genesis REP (default 1000 AREP to the deployer)
  *   Registry keys recorded at genesis when given (the DAO changes them by proposal):
- *     EPOCH_TARGET_SHARE -> jurisdiction.autonet.epoch_target_share (read by the daemons: autonet
- *       docs_from_code/epoch_and_mint.md), BOOTSTRAP -> jurisdiction.autonet.bootstrap (comma-separated
+ *     EPOCH_TARGET_VALUE -> jurisdiction.autonet.epoch_target_value (the value of the fees, all tokens at
+ *       their parity at the last anchor, in 6-decimal units, collected since the previous cutoff that ends
+ *       an epoch; 0 or unset, every epoch lasts the floor), BOOTSTRAP -> jurisdiction.autonet.bootstrap (comma-separated
  *       multiaddrs)
  */
 
@@ -170,7 +171,7 @@ async function main() {
   const pValues = env("PARITY_VALUES", "").split(",").filter(Boolean);
   if (pTokens.length !== pValues.length) throw new Error("PARITY_TOKENS and PARITY_VALUES length mismatch");
   pTokens.forEach((t, i) => { keys.push(`jurisdiction.parity.${t.trim().toLowerCase()}`); values.push(pValues[i].trim()); });
-  for (const [k, e] of [["epoch_target_share", "EPOCH_TARGET_SHARE"], ["bootstrap", "BOOTSTRAP"]]) {
+  for (const [k, e] of [["epoch_target_value", "EPOCH_TARGET_VALUE"], ["bootstrap", "BOOTSTRAP"]]) {
     if (env(e, "") !== "") { keys.push(`jurisdiction.autonet.${k}`); values.push(env(e, "").trim()); }
   }
   await (await factory.finalize(core, [
