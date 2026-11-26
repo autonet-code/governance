@@ -60,7 +60,7 @@ describe("RepToken balance history", function () {
             expect((await ethers.provider.getBlock("latest")).transactions.length).to.equal(3);
         } finally {
             await network.provider.send("evm_setAutomine", [true]);
-            await network.provider.send("evm_setIntervalMining", [2000]);
+            await network.provider.send("evm_setIntervalMining", [network.config.mining?.interval ?? 0]);
         }
         const t = await at();
         expect(await rep.getPastBalance(x.address, before)).to.equal(E(100));

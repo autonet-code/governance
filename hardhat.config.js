@@ -22,9 +22,11 @@ module.exports = {
     // RPC_TIMEOUT_MS for a forked node, which fetches mainnet state while it runs a large transaction
     localhost: { url: process.env.E2E_RPC_URL || "http://127.0.0.1:8545", timeout: Number(process.env.RPC_TIMEOUT_MS) || 40000 },
     hardhat: {
+      // A block every 2 s keeps a local `hardhat node` moving for the UI. Tests mine only their own
+      // blocks: an interval block landing between time.increase's read and its mine repeats a timestamp
       mining: {
         auto: true,
-        interval: 2000
+        interval: process.argv.includes("test") ? 0 : 2000
       },
       // Lets the local UI harness start the chain behind wall-clock time (see scripts/indexer-e2e/ui.sh)
       ...(process.env.HARDHAT_INITIAL_DATE ? { initialDate: process.env.HARDHAT_INITIAL_DATE } : {})
