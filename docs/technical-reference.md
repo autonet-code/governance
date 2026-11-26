@@ -332,7 +332,7 @@ The first action of every attach (detach) proposal the processor builds calls ba
 
 - `ModuleRepo(name, maintainer)`: `createVersion(release, setup, buildMetadata, releaseMetadata)` (owner), `updateReleaseMetadata`, `getVersion(release, build)`, `latestVersion()`, `versionOf(setup)`, `isPublished(setup)`.
 - `ModuleCatalog`: `register(repo)`, `remove(name)` (owner, the curator), `names()`, `isPublished(setup)`.
-- Setups: `EconomySetup(economyImpl, claimImpl, nativeProjectImpl, erc20ProjectImpl, minCoolingOffPeriod)` (deploy scripts pass 60 s on chain 31337, 1 day elsewhere) with `data = abi.encode(EconomySetup.Params)` and `claimOf(id)`; `ContentCourtSetup(courtImpl)` with `data = abi.encode(ContentCourt.Params)`; `AutonetSetup(substrateImpl, serviceRegistryImpl, paymentChannelImpl, anchorElectionImpl, toolBondImpl, vaultImpl, repClaimImpl)` (each launch's Substrate is an ERC-1967 proxy to `substrateImpl`, the rest clones) with `data = abi.encode(AutonetParams, ToolBond.Params)` and `deploymentOf(id)` ([autonet.md](autonet.md#genesis-autonetsetup)). Each `*Impl` is an implementation the setup clones (or, for the Substrate, proxies to) and initializes in `prepareInstallation`.
+- Setups: `EconomySetup(economyImpl, claimImpl, nativeProjectImpl, erc20ProjectImpl, minCoolingOffPeriod)` (deploy scripts pass 60 s on chain 31337, 1 day elsewhere) with `data = abi.encode(EconomySetup.Params)` and `claimOf(id)`; `ContentCourtSetup(courtImpl)` with `data = abi.encode(ContentCourt.Params)`; `AutonetSetup(substrateImpl, serviceRegistryImpl, paymentChannelImpl, anchorElectionImpl, toolBondImpl, repClaimImpl)` (each launch's Substrate is an ERC-1967 proxy to `substrateImpl`, the rest clones) with `data = abi.encode(AutonetParams, ToolBond.Params)` and `deploymentOf(id)` ([autonet.md](autonet.md#genesis-autonetsetup)). Each `*Impl` is an implementation the setup clones (or, for the Substrate, proxies to) and initializes in `prepareInstallation`.
 - No published module declares a dependency; `Dependency` and the checks below are there for future modules.
 - ModuleProcessor errors: `NotPublished`, `WrongCore`, `NotAJurisdiction`, `AlreadyAttached`, `NotAttached`, `MissingDependency(name)`, `HasDependents(name)`.
 
@@ -342,7 +342,7 @@ The first action of every attach (detach) proposal the processor builds calls ba
 |---------|----------|
 | `JurisdictionTimelock` | `contracts/JurisdictionTimelock.sol`. OpenZeppelin `TimelockControllerUpgradeable`; `initialize(uint256 minDelay, address[] proposers, address[] executors, address admin)` |
 | `Registry`, `RepToken`, `HomebaseDAO` | The other three core implementations (signatures above) |
-| `CloneMaker` | `contracts/CloneMaker.sol`, for scripts and tests. `cloneAndCall(implementation, data)` clones and runs `data` (the `initialize` call) in one transaction (`CallFailed(reason)` on failure); `clone(implementation)` leaves initialization to the caller, for local use only. Both emit `Cloned(instance)`. `scripts/lib/clone.js` uses `cloneAndCall` for `deploy-autonet-vault.js` and `deploy-autonet-rep-claim.js` |
+| `CloneMaker` | `contracts/CloneMaker.sol`, for scripts and tests. `cloneAndCall(implementation, data)` clones and runs `data` (the `initialize` call) in one transaction (`CallFailed(reason)` on failure); `clone(implementation)` leaves initialization to the caller, for local use only. Both emit `Cloned(instance)`. `scripts/lib/clone.js` uses `cloneAndCall` for `deploy-autonet-rep-claim.js` |
 
 ---
 
@@ -450,7 +450,7 @@ event SpendWindowReset(address indexed token, uint256 windowStart);
 | `GRACE` | `1 days`, DAO proposal holds | DaoProposalHold |
 | `NATIVE_CURRENCY` / `NATIVE_TOKEN` | `0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE` | Economy / Registry |
 | `MAX_DELEGATE_SHARE_BPS` | `2500` | RepToken |
-| `PARITY_ONE` | `1e18` | EconomyRepClaim, AutonetVault |
+| `PARITY_ONE` | `1e18` | EconomyRepClaim |
 
 Economy defaults, set in `initialize` (`EconomySetup` sets all but `maxImmediateBps` from its `Params`, the arbitration fee through `initialize`):
 

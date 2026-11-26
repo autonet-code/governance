@@ -4,7 +4,7 @@
  *
  *   1. JurisdictionFactory.deployCore            (Governor, Timelock, Registry, RepToken)
  *   2. EconomySetup.prepareInstallation          (Economy + EconomyRepClaim)
- *   3. AutonetSetup.prepareInstallation          (Substrate, AutonetVault, AutonetRepClaim, ToolBond,
+ *   3. AutonetSetup.prepareInstallation          (Substrate, AutonetRepClaim, ToolBond,
  *                                                 ServiceRegistry, PaymentChannel, AnchorElection;
  *                                                 one tx)
  *   4. JurisdictionFactory.finalize              (jurisdiction.name, parities; attaches both modules:
@@ -29,15 +29,17 @@
  * Environment (all optional):
  *   VOTING_DELAY_SECS (60) VOTING_PERIOD_SECS (604800): whole minutes. TIMELOCK_DELAY_SECS (60).
  *     Test networks: 0 / 120 / 0.
- *   PARITY_TOKENS=0x..,0x..  PARITY_VALUES=<18dp>,<18dp>: vault payment tokens (1 USDC(6d) = 1e30)
+ *   PARITY_TOKENS=0x..,0x..  PARITY_VALUES=<decimal>,<decimal>: the value index, the tokens services
+ *     are paid and tools bonded in (1 USDC (6 decimals) at 1e30 = one value unit; 1 DAI at 1e18)
  *   CHALLENGE_WINDOW_SECS (3600), CHARTER (JSON text; default the v1 charter from the module metadata), EPOCH_RULES (the metadata's fixed version)
- *   GENESIS_ROOT (bytes32): the ATN genesis claim root of a fork or split (autonet scripts/build_atn_genesis.py); default none
- *   TOOLBOND_MIN_STAKE (100 ATN) TOOLBOND_REVEAL_WINDOW_SECS (1d) TOOLBOND_DEGRADE_BPS (1000)
+ *   SERVICE_FEE_BPS (250) FEE_TREASURY_BPS (5000)
+ *   TOOLBOND_MIN_STAKE (100 value units, 6 decimals) TOOLBOND_REVEAL_WINDOW_SECS (1d) TOOLBOND_DEGRADE_BPS (1000)
  *   TOOLBOND_AUTHOR_SLASH_BPS (10000) TOOLBOND_REVIEWER_SHARE_BPS (4000) TOOLBOND_UNBOND_DELAY_SECS (30d)
  *   MEMBERS=0x..,0x..  AMOUNTS=<18dp>,<18dp>: genesis REP (default 1000 AREP to the deployer)
  *   Registry keys recorded at genesis when given (the DAO changes them by proposal):
- *     EPOCH_TARGET_SHARE -> jurisdiction.autonet.epoch_target_share (ppm of the ATN supply burned in
- *       fees that ends an epoch), BOOTSTRAP -> jurisdiction.autonet.bootstrap (comma-separated multiaddrs)
+ *     EPOCH_TARGET_SHARE -> jurisdiction.autonet.epoch_target_share (read by the daemons: autonet
+ *       docs_from_code/epoch_and_mint.md), BOOTSTRAP -> jurisdiction.autonet.bootstrap (comma-separated
+ *       multiaddrs)
  */
 
 const { ethers } = require("hardhat");
@@ -150,7 +152,6 @@ async function main() {
     challengeWindow: envBig("CHALLENGE_WINDOW_SECS", 3600),
     charter: env("CHARTER", charterUi("charter").default),
     epochRules: env("EPOCH_RULES", charterUi("epochRules").fixed),
-    genesisRoot: env("GENESIS_ROOT", ethers.ZeroHash),
     serviceFeeBps: envBig("SERVICE_FEE_BPS", 250),
     feeTreasuryBps: envBig("FEE_TREASURY_BPS", 5000),
   };
@@ -158,7 +159,7 @@ async function main() {
     { substrate: autonetParams, toolBond: bondParams });
   const d = await autonetSetup.deploymentOf(autonet.id);
   console.log(`3. Autonet layer (installation ${autonet.id}):`);
-  for (const k of ["substrate", "vault", "repClaim", "toolBond", "serviceRegistry", "paymentChannel", "anchorElection"]) {
+  for (const k of ["substrate", "repClaim", "toolBond", "serviceRegistry", "paymentChannel", "anchorElection"]) {
     console.log(`     ${k.padEnd(20)} ${d[k]}`);
   }
 
@@ -191,7 +192,7 @@ async function main() {
     economy: { economy: economy.module, installation: Number(economy.id) },
     autonet: {
       installation: Number(autonet.id),
-      substrate: d.substrate, vault: d.vault, repClaim: d.repClaim, toolBond: d.toolBond,
+      substrate: d.substrate, repClaim: d.repClaim, toolBond: d.toolBond,
       serviceRegistry: d.serviceRegistry, paymentChannel: d.paymentChannel,
       anchorElection: d.anchorElection, charter: d.charter, epochRules: d.epochRules,
     },

@@ -335,7 +335,7 @@ async function main() {
     j = await createJurisdiction(dep, {
         name: "E2E Autonet", symbol: "ATJ", members: [deployer.address], amounts: [E(100)],
         modules: { autonet: {
-            substrate: { challengeWindow: 3600, charter: CHARTER, epochRules: "2", genesisRoot: ethers.ZeroHash, serviceFeeBps: 250, feeTreasuryBps: 5000 },
+            substrate: { challengeWindow: 3600, charter: CHARTER, epochRules: "2", serviceFeeBps: 250, feeTreasuryBps: 5000 },
             toolBond: { minStake: 100_000_000n, revealWindow: 86400, degradeBps: 1000, authorSlashBps: 10000,
                 unbondDelay: 30 * 86400, reviewerShareBps: 4000 },
         } },

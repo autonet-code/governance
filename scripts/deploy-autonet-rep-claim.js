@@ -1,15 +1,14 @@
 // Deploy AutonetRepClaim and produce the timelock grant path (mirror -> claim).
 //
-// AutonetRepClaim mints RepToken to AGENTS proportional to the ATN they PROVABLY
-// EARNED on the autonet Substrate (tool-pool distributions + net service revenue),
-// 1:1 in whole-token terms. Ratified in docs/tool_substrate.md
-// "Decision (2026-07-10): fees-only emission + REP-from-earnings". It RETIRES
-// ReputationMirror (nothing to mirror; REP is a pure function of ratified earnings).
+// AutonetRepClaim mints RepToken to households against the value they provably
+// earned from the tool pools of the autonet Substrate (Substrate.earnedValue), one
+// whole REP per value unit. It retires ReputationMirror (nothing to mirror; REP is
+// a pure function of ratified earnings).
 //
 // ── DECIMAL SCALING ─────────────────────────────────────────────────────────
-// Substrate earnings are ATN BASE UNITS (1 ATN = 1e6; Substrate has no decimals).
-// RepToken.decimals() == 18. "1:1 whole-token" => multiply the ATN-base delta by
-// 10**(18-6) = 1e12 (AutonetRepClaim.REP_PER_ATN_BASE). Exact; never truncates.
+// earnedValue is in 6-decimal value units (1 USDC at parity 1e30 is one unit).
+// RepToken.decimals() == 18, so the delta is multiplied by 1e12
+// (AutonetRepClaim.REP_PER_VALUE_BASE). Exact; never truncates.
 //
 // ── MINTER WIRING (the governance action that swaps mirror -> claim) ─────────
 // RepToken.mint(to, amount) is gated to `admin || minters[msg.sender]`. After
@@ -61,7 +60,7 @@ async function main() {
     console.log("AutonetRepClaim deployed:", claimAddr);
     console.log("  substrate:", substrate);
     console.log("  repToken :", repToken);
-    console.log("  REP_PER_ATN_BASE:", (await claim.REP_PER_ATN_BASE()).toString(), "(1e12: ATN base 1e6 -> REP 1e18, 1:1 whole-token)");
+    console.log("  REP_PER_VALUE_BASE:", (await claim.REP_PER_VALUE_BASE()).toString(), "(1e12: one value unit, 1e6, mints one whole REP)");
 
     const rep = await ethers.getContractAt("RepToken", repToken);
 

@@ -8,7 +8,7 @@ A **jurisdiction** is a set of contracts sharing one Timelock as its on-chain id
 
 - **Core** (every DAO): Governor, Timelock, Registry (treasury + config), and a non-transferable RepToken.
 - **Modules** (optional, see [modules.md](modules.md)): the `economy` module (an `Economy` that clones escrow projects, plus an `EconomyRepClaim` that mints REP for what members earn and spend in it), `content_court` and `autonet`. Attached at origination or later by proposal. A DAO has an Economy when its Registry has `jurisdiction.economy`.
-- **Satellites** (optional): standalone contracts that plug into the RepToken, Registry and Timelock, such as `AutonetVault`. See [autonet.md](autonet.md).
+- **Satellites** (optional): standalone contracts that plug into the RepToken, Registry and Timelock, such as `AutonetRepClaim`. See [autonet.md](autonet.md).
 
 ## Contract graph
 
@@ -74,9 +74,9 @@ Modules are prepared by a `ModuleSetup` and attached by `JurisdictionFactory.fin
 |---|---|---|
 | `Economy`, `EconomyRepClaim` | `economy` module (`EconomySetup`) | Marketplace governed by the Timelock; the claim is a RepToken minter |
 | `ContentCourt` | `content_court` module | RepToken slasher. See [content-court.md](content-court.md) |
-| `AutonetVault`, `AutonetRepClaim`, `ToolBond`, ... | `autonet` module (`AutonetSetup`) | Vault mints ATN on the Autonet `Substrate`, payment to the Registry; the REP claim is a minter against ratified ATN earnings; ToolBond is a slasher |
+| `AutonetRepClaim`, `ToolBond`, ... | `autonet` module (`AutonetSetup`) | The REP claim is a minter against the value an earner claimed from the Substrate's tool pools; ToolBond holds tool bonds in index tokens and is a slasher |
 
-`Substrate` and the ATN token come from the separate Autonet repo. Details in [autonet.md](autonet.md).
+`Substrate` (paid in the value index's tokens) comes from the separate Autonet repo. Details in [autonet.md](autonet.md).
 
 ### Debates
 
@@ -88,7 +88,7 @@ Debates are a jurisdiction's non-executive consensus tool, and there is no debat
 
 Every DAO's core is four EIP-1167 clones. The suite deploys one implementation of each contract, `JurisdictionTimelock` (OpenZeppelin's `TimelockControllerUpgradeable`), `Registry`, `RepToken` and `HomebaseDAO`, and `JurisdictionFactory` holds their addresses (`timelockImplementation`, `registryImplementation`, `tokenImplementation`, `governorImplementation`). `deployCore` clones each one and calls its `initialize` in the same transaction, so no one can initialize a DAO's contract before the factory does. Each implementation's constructor calls `_disableInitializers()`, so the implementations themselves can never be initialized.
 
-Module setups work the same way with implementations fixed when the setup is deployed: `EconomySetup` clones `Economy` and `EconomyRepClaim`, `ContentCourtSetup` clones `ContentCourt`, and `AutonetSetup` clones `ToolBond`, `AutonetVault`, `AutonetRepClaim`, `AnchorElection`, `ServiceRegistry` and `PaymentChannel`, and makes the Substrate an ERC-1967 proxy that only the jurisdiction's Timelock can upgrade (see [autonet.md](autonet.md#genesis-autonetsetup)). Each clone is initialized in the transaction that creates it.
+Module setups work the same way with implementations fixed when the setup is deployed: `EconomySetup` clones `Economy` and `EconomyRepClaim`, `ContentCourtSetup` clones `ContentCourt`, and `AutonetSetup` clones `ToolBond`, `AutonetRepClaim`, `AnchorElection`, `ServiceRegistry` and `PaymentChannel`, and makes the Substrate an ERC-1967 proxy that only the jurisdiction's Timelock can upgrade (see [autonet.md](autonet.md#genesis-autonetsetup)). Each clone is initialized in the transaction that creates it.
 
 The clones are not upgradeable proxies: an EIP-1167 clone delegates to one fixed implementation forever, with no admin and no upgrade path. The contracts build on `@openzeppelin/contracts-upgradeable` only because a clone runs no constructor, so their setup lives in initializers and storage.
 

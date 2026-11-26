@@ -58,7 +58,7 @@ Attaching a module records its entries; detaching clears them. See [modules.md](
 
 ### `jurisdiction.parity.<token>`
 
-What one unit of a payment token is worth in jurisdiction units. `EconomyRepClaim.claim()` converts project earnings and spending into REP at it (before `jurisdiction.economy.rep_rate_bps`), and the AutonetVault sells ATN at it ([autonet.md](autonet.md)). **Constitutional**: editing any key under the `jurisdiction.parity.` prefix needs the supermajority ([governance.md](governance.md)), since it decides how much voting power economic activity mints.
+What one unit of a payment token is worth in jurisdiction units. `EconomyRepClaim.claim()` converts project earnings and spending into REP at it (before `jurisdiction.economy.rep_rate_bps`), and the autonet Substrate values service payments, pools and tool bonds at it ([autonet.md](autonet.md)). **Constitutional**: editing any key under the `jurisdiction.parity.` prefix needs the supermajority ([governance.md](governance.md)), since it decides how much voting power economic activity mints.
 
 | | |
 |---|---|
@@ -79,7 +79,7 @@ Parity is applied when the user claims, to the unclaimed delta of their earnings
 
 ### `jurisdiction.economy.rep_rate_bps`
 
-One rate on all the REP `EconomyRepClaim` mints: `reputation = amount * parity / 1e18 * rate / 10000`, summed across tokens first. The parity keeps its meaning, so the AutonetVault is unaffected, and AutonetRepClaim does not read this key.
+One rate on all the REP `EconomyRepClaim` mints: `reputation = amount * parity / 1e18 * rate / 10000`, summed across tokens first. The parity keeps its meaning, so the Substrate is unaffected, and AutonetRepClaim does not read this key.
 
 | | |
 |---|---|
