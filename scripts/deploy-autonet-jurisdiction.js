@@ -29,6 +29,7 @@
  *   Writes deployments/autonet-jurisdiction-<network>.json (OUT overrides the path).
  *
  * Environment (all optional):
+ *   JURISDICTION_NAME ("Autonet") TOKEN_SYMBOL ("AREP"): the jurisdiction's name and its REP token's symbol
  *   VOTING_DELAY_SECS (60) VOTING_PERIOD_SECS (604800): whole minutes. TIMELOCK_DELAY_SECS (60).
  *     Test networks: 0 / 120 / 0.
  *   PARITY_TOKENS=0x..,0x..  PARITY_VALUES=<decimal>,<decimal>: the value index, the tokens services
@@ -52,8 +53,8 @@ const path = require("path");
 const { encodeInstallData, metadata, deployJurisdictionSuite } = require("./lib/modules");
 const { applyFees } = require("./lib/fees");
 
-const JURISDICTION_NAME = "Autonet";
-const TOKEN_SYMBOL = "AREP";
+const JURISDICTION_NAME = process.env.JURISDICTION_NAME || "Autonet";
+const TOKEN_SYMBOL = process.env.TOKEN_SYMBOL || "AREP";
 const PROPOSAL_THRESHOLD = ethers.parseEther("10");
 const QUORUM_FRACTION = 4;
 
