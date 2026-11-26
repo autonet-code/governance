@@ -2,7 +2,7 @@
   "ui": {
     "requires": []
   },
-  "change": "Initial build.",
+  "change": "No Autonet token: services are paid in the tokens of the DAO's value index, and tool bonds are posted in them. The vault and the genesis root are gone.",
   "pluginSetup": {
     "prepareInstallation": {
       "description": "Deploys the Substrate, AnchorElection, AutonetRepClaim, ToolBond, ServiceRegistry, and PaymentChannel, wired to the DAO, and records the charter its daemons follow. Services are paid in the tokens of the DAO's value index.",
