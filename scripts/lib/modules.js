@@ -14,12 +14,12 @@ const ROOT = path.join(__dirname, "..", "..");
 // Autonet's contracts come from test/fixtures/autonet (synced by scripts/sync-autonet-artifacts.js):
 // each launch's Substrate is an ERC-1967 proxy to the Substrate implementation, and its election,
 // service registry and payment channel are clones. Their constructors still set up the instance they
-// create, which locks it against initialize; these arguments leave that instance inert (no treasury,
-// minter or anchorer it serves). This repo's ToolBond, AutonetVault and AutonetRepClaim lock
-// themselves with no arguments.
+// create, which locks it against initialize; these arguments leave that instance inert (no treasury
+// or anchorer it serves). This repo's ToolBond and AutonetRepClaim lock themselves with no arguments.
 const DEAD = "0x000000000000000000000000000000000000dEaD";
 const AUTONET_IMPLS = [
-    ["Substrate", [DEAD, "0x" + "00".repeat(20), DEAD, "0x" + "00".repeat(20), "0x" + "00".repeat(32), "", "", 50, 0]],
+    // treasury, governor, anchorer, registry (where the value index lives), service fee, treasury share
+    ["Substrate", ["0x" + "00".repeat(20), DEAD, "0x" + "00".repeat(20), DEAD, 50, 0]],
     ["ServiceRegistry", [DEAD]],
     ["PaymentChannel", [DEAD, 1]],
     ["AnchorElection", [DEAD, DEAD, DEAD]],
@@ -44,7 +44,7 @@ async function deployAutonetSetup(ethers, signer, log = () => {}, step) {
         const c = await step(`autonet.${name}`, name, args, new ethers.ContractFactory(a.abi, a.bytecode, signer), "autonet");
         impls.push(await c.getAddress());
     }
-    for (const name of ["ToolBond", "AutonetVault", "AutonetRepClaim"]) {
+    for (const name of ["ToolBond", "AutonetRepClaim"]) {
         const c = await step(`autonet.${name}`, name, [], await ethers.getContractFactory(name, signer));
         impls.push(await c.getAddress());
     }

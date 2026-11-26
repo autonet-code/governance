@@ -6,16 +6,33 @@ function autonet(name, signer) {
     return new ethers.ContractFactory(a.abi, a.bytecode, signer);
 }
 
-// Single-leaf merkle tree: the root is the double-hashed (agent, amount) leaf and the proof is empty.
-function mintLeaf(agent, amount) {
-    const inner = ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(["address", "uint256"], [agent, amount]));
+// An earner's claim leaf in an anchor's root: the amounts it takes of each token's pool, tokens in
+// ascending order. As a single-leaf tree it is the root, and the proof is empty.
+const CLAIM_TAG = ethers.id("autonet.claim");
+function claimLeaf(earner, tokens, amounts) {
+    const inner = ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(
+        ["bytes32", "address", "address[]", "uint256[]"], [CLAIM_TAG, earner, tokens, amounts]));
     return ethers.keccak256(inner);
 }
 
-// The arguments of the next anchor in the chain, cut off at the anchoring block
-async function anchorArgs(substrate, epochId, agentMintRoot = ethers.ZeroHash) {
+// `payer` pays `gross` of an index token for a service to `recipient`: the Substrate keeps the fee,
+// which funds the treasury share and the tool pool (the payer is funded and approves first)
+async function payForService(substrate, token, payer, recipient, gross, requestId) {
+    await token.mint(payer.address, gross);
+    await token.connect(payer).approve(await substrate.getAddress(), gross);
+    return substrate.connect(payer).payForService(await token.getAddress(), recipient, gross, requestId);
+}
+
+// The arguments of the next anchor in the chain, cut off at the latest block: a cutoff must be after
+// the previous one and before the anchoring block
+async function anchorArgs(substrate, epochId, claimRoot = ethers.ZeroHash) {
+    let ts = (await ethers.provider.getBlock("latest")).timestamp;
+    if (BigInt(ts) <= await substrate.latestCutoff()) {
+        await ethers.provider.send("evm_mine", []);
+        ts = (await ethers.provider.getBlock("latest")).timestamp;
+    }
     return [epochId, ethers.id(`root:${epochId}`), await substrate.latestEpochRoot(), await substrate.latestAnchorHash(),
-        `cid:${epochId}`, ethers.ZeroHash, agentMintRoot, (await ethers.provider.getBlock("latest")).timestamp + 1];
+        `cid:${epochId}`, ethers.ZeroHash, claimRoot, ts];
 }
 
 // Anchors the next epoch as `governor`, the only address the Substrate accepts anchors from (the DAO
@@ -39,4 +56,4 @@ async function registerAgent(substrate, agent, peerId = "0x01", owner = agent) {
     return substrate.connect(agent).registerAgentBound(peerId, owner.address, ethers.ZeroAddress, sig);
 }
 
-module.exports = { autonet, mintLeaf, anchorArgs, submitAnchor, registerAgent };
+module.exports = { autonet, claimLeaf, payForService, anchorArgs, submitAnchor, registerAgent };

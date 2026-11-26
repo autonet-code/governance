@@ -3,21 +3,12 @@ pragma solidity ^0.8.20;
 
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 
-/// @notice Minimal read surface of the autonet Substrate.sol this claim rail
-///         depends on. Under the 2026-07-10 decision (fees-only emission +
-///         REP-from-earnings), Substrate.sol is a PURE MONEY contract that no
-///         longer mints reputation; instead it exposes a CUMULATIVE, MONOTONIC
-///         per-claimant earnings ledger in ATN base units (ATN * 1e6, Substrate
-///         deliberately has NO decimals()):
-///           - agentMintTotal(claimant) : tool-pool distributions to household
-///                                       owner wallets (merkle-ratified via
-///                                       claimFor; only `+=`).
-///         REP is a pull claim on it ("voice is always work-backed"). Service
-///         revenue (serviceEarnings) earns no REP: at the fee rate it would buy
-///         REP by washing payments (autonet decision 2026-10-27), while tool-pool
-///         mints are capped by fees actually burned.
+/// @notice The read surface of the autonet Substrate this claim depends on. `earnedValue` is each
+///         earner's cumulative REP value from the tool pools, in 6-decimal value units, and only grows:
+///         the Substrate adds a claim's token amounts at the parities stored when its epoch was
+///         anchored, so it is bounded by the fees the pools collected. Service revenue earns no REP.
 interface ISubstrateEarnings {
-    function agentMintTotal(address agent) external view returns (uint256);
+    function earnedValue(address earner) external view returns (uint256);
     function isRegistered(address agent) external view returns (bool);
     function getAgentOwner(address agent) external view returns (address);
 }
@@ -33,64 +24,20 @@ interface IMintableRepToken {
 }
 
 /// @title AutonetRepClaim
-/// @notice REP (reputation = the DAO governance token = review weight, ONE asset
-///         living in RepToken) as PULL CLAIMS on autonet earnings. Ratified in
-///         docs/tool_substrate.md "Decision (2026-07-10): fees-only emission +
-///         REP-from-earnings".
+/// @notice REP as a pull claim on autonet earnings: voice is always work-backed. An earner mints REP
+///         only against value a ratified close paid it from the tool pools (Substrate.earnedValue).
 ///
-///         The model in one line: **voice is always work-backed** — an agent may
-///         only mint REP against ATN it PROVABLY EARNED from the tool pool. You
-///         cannot lie about REP because you cannot lie about ATN a ratified close
-///         paid you.
+///         The rate is fixed: 1 value unit (1e6, one US dollar at a parity of 1e30 for USDC) mints one
+///         whole REP. REP is only ever used as a share, so a constant rate cancels out of every share
+///         computation; a governable rate would be a lever to reprice voice. No admin, no pause.
 ///
-///         This rail deliberately echoes the trustless-economy claim pattern
-///         (RepToken.claimReputationFromEconomy: watermarked, delta-based, pull)
-///         but with a HARDCODED 1:1 rate — no parity key, no rate knob. Ratified
-///         reasoning: REP is only ever used as a SHARE, so a constant rate cancels
-///         out of every share computation; a governable rate would be a
-///         voice-repricing lever with no named use case. If a need ever appears,
-///         governance ships a forward-only change. NO admin, NO pause, NO rate.
+///         claim(x): anyone may trigger it for any earner. It reads x's earnedValue, subtracts the
+///         watermark, mints the difference x 1e12 to recipientOf(x) and advances the watermark. REP
+///         goes to households, never to agent keys: a registered agent's earnings mint to its owner
+///         wallet, revoked or not (the work it did still counts for its household); any other address
+///         claims for itself. The watermark runs over a monotonic base, so nothing counts twice.
 ///
-///         Flow:
-///           claim(x)     — permissionless trigger; reads x's cumulative earnings
-///                          base, subtracts x's stored watermark, mints the delta
-///                          1:1 (whole-token) as REP to recipientOf(x), advances
-///                          the watermark. Zero delta reverts (NothingToClaim).
-///
-///         Who receives (Decision 2026-10-27, "the owner wallet claims, the daemon
-///         operates"): REP goes to households, never to agent keys. Earnings of a
-///         registered agent (a tool-pool leaf naming it) mint to its owner wallet,
-///         revoked or not: revocation means the key is lost or misbehaving, so it
-///         gets no governance weight, while the work it did still counts for its
-///         household. Any other address is a household owner wallet and claims its
-///         own tool-pool earnings, which only a ratified close can name.
-///
-///         Anti-double-count: the watermark is the cursor over a MONOTONIC base.
-///         Pending grows only by newly-earned ATN, never re-counting old; any
-///         number of claims sees the already-advanced watermark.
-///
-/// @dev    DECIMAL SCALING (verified, load-bearing): the earnings base is in ATN
-///         BASE UNITS (1 ATN = 1e6). RepToken.decimals() == 18 (RepToken.sol
-///         returns a fixed 18). "1:1 in whole-token terms" therefore means 1 ATN
-///         earned -> 1 whole REP minted, i.e. multiply the ATN-base delta by
-///         10**(18-6) = 1e12. That constant is REP_PER_ATN_BASE below. A fractional
-///         ATN earning (base units < 1e6) still scales exactly (e.g. 0.5 ATN =
-///         500_000 base -> 0.5e18 REP); the scaling is exact, never truncating,
-///         because 1e12 divides evenly into RepToken's 1e18.
-///
-///         MINTER WIRING — the governance action that swaps mirror -> claim:
-///         RepToken.mint(to, amount) is gated to `admin || minters[msg.sender]`
-///         (RepToken.sol). After jurisdiction finalize, `admin` is the DAO
-///         TimelockController. This contract needs to be in the `minters` set,
-///         which is set via RepToken.setMinter(claim, true) — itself
-///         `admin || timelock`-gated. So the swap is TWO calls in ONE governance
-///         proposal executed by the timelock:
-///           1) RepToken.setMinter(<AutonetRepClaim addr>, true)   // grant new
-///           2) RepToken.setMinter(<ReputationMirror addr>, false) // revoke old
-///         ReputationMirror is RETIRED by this decision (nothing to mirror; REP
-///         is a pure function of ratified earnings computed here) but its code is
-///         kept in-tree, marked DEPRECATED. scripts/deploy-autonet-rep-claim.js
-///         emits the exact calldata for both.
+///         The claim must be a minter on the RepToken; attaching the autonet module grants it.
 contract AutonetRepClaim is Initializable {
     /// @notice The autonet Substrate contract this rail reads earnings from.
     ISubstrateEarnings public substrate;
@@ -98,19 +45,18 @@ contract AutonetRepClaim is Initializable {
     /// @notice The RepToken this rail mints. This contract must be a minter on it.
     IMintableRepToken public repToken;
 
-    /// @dev ATN base unit is 1e6; RepToken is 18-decimal. 1 ATN earned == 1 whole
-    ///      REP, so an ATN-base delta scales up by 10**(18-6) = 1e12. Exact:
-    ///      1e12 divides 1e18 evenly, so no sub-ATN earning is ever truncated.
-    uint256 public constant ATN_BASE = 1e6;
+    /// @dev Value units are 6-decimal and RepToken is 18-decimal: one value unit (1e6) mints one
+    ///      whole REP, so a delta scales by 1e12, exactly.
+    uint256 public constant VALUE_UNIT = 1e6;
     uint256 public constant REP_DECIMALS = 1e18;
-    uint256 public constant REP_PER_ATN_BASE = REP_DECIMALS / ATN_BASE; // == 1e12
+    uint256 public constant REP_PER_VALUE_BASE = REP_DECIMALS / VALUE_UNIT; // == 1e12
 
-    /// @dev earner => cumulative earnings base (ATN base units) already claimed.
+    /// @dev earner => cumulative earned value (6-decimal units) already claimed.
     ///      The per-earner watermark over its monotonic earnings base. Double-count is impossible: each claim mints
     ///      only (base - watermark) and advances the watermark to base.
     mapping(address => uint256) public claimedEarnings;
 
-    /// @notice Emitted per successful claim. `earningsDelta` is in ATN base units;
+    /// @notice Emitted per successful claim. `earningsDelta` is in 6-decimal value units;
     ///         `repMinted` is in 18-decimal REP (earningsDelta * 1e12).
     event RepClaimed(address indexed earner, address indexed to, uint256 earningsDelta, uint256 repMinted);
 
@@ -165,12 +111,10 @@ contract AutonetRepClaim is Initializable {
         }
     }
 
-    /// @notice The cumulative earnings base of `earner`, in ATN base units: its
-    ///         tool-pool distributions, a monotonic ledger. A watermark set while
-    ///         service revenue still counted can sit above it; nothing is claimable
-    ///         until the base passes it.
+    /// @notice The cumulative earnings base of `earner`: the REP value it claimed from the tool pools,
+    ///         in 6-decimal value units, a monotonic ledger.
     function earningsBase(address earner) public view returns (uint256) {
-        return substrate.agentMintTotal(earner);
+        return substrate.earnedValue(earner);
     }
 
     /// @notice Where `earner`'s REP mints: a registered agent's owner wallet, else
@@ -182,12 +126,12 @@ contract AutonetRepClaim is Initializable {
     }
 
     /// @notice The REP `earner`'s earnings could mint right now (18-decimal), = the
-    ///         unclaimed ATN-base delta scaled by 1e12. Zero if nothing new was earned.
+    ///         unclaimed value delta scaled by 1e12. Zero if nothing new was earned.
     function claimable(address earner) external view returns (uint256) {
         uint256 base = earningsBase(earner);
         uint256 watermark = claimedEarnings[earner];
         if (base <= watermark) return 0;
-        return (base - watermark) * REP_PER_ATN_BASE;
+        return (base - watermark) * REP_PER_VALUE_BASE;
     }
 
     /// @notice Mint `earner`'s unclaimed REP 1:1 (whole-token) to recipientOf(earner)
@@ -201,8 +145,8 @@ contract AutonetRepClaim is Initializable {
         uint256 watermark = claimedEarnings[earner];
         if (base <= watermark) revert NothingToClaim();
 
-        uint256 earningsDelta = base - watermark;      // ATN base units
-        uint256 repMinted = earningsDelta * REP_PER_ATN_BASE; // 18-decimal REP
+        uint256 earningsDelta = base - watermark;      // 6-decimal value units
+        uint256 repMinted = earningsDelta * REP_PER_VALUE_BASE; // 18-decimal REP
         address to = recipientOf(earner);
 
         claimedEarnings[earner] = base;

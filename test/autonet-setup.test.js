@@ -7,16 +7,12 @@ const { createJurisdiction, suite, REP } = require("./helpers/jurisdiction");
 // The autonet module, attached at origination the way the werule wizard does it: the core, then
 // autonet, with no Economy needed. Everything is live at genesis.
 describe("AutonetSetup", function () {
-    let deployer, launcher, member, buyer;
+    let deployer, launcher, member, buyer, provider;
     let s;
-    const ATN = (n) => ethers.parseUnits(String(n), 6);
     const CHARTER = '{"axes":[{"id":"correctness","thesis":"Works."},{"id":"simplicity","thesis":"Small."}]}';
 
-    // A fork's carried-over ATN balances, claimable once with Substrate.claimGenesis
-    const GENESIS = ethers.id("atn genesis");
-
     before(async function () {
-        [deployer, launcher, member, buyer] = await ethers.getSigners();
+        [deployer, launcher, member, buyer, provider] = await ethers.getSigners();
         s = await suite();
     });
 
@@ -24,7 +20,7 @@ describe("AutonetSetup", function () {
         const parityKey = `jurisdiction.parity.${(await usdc.getAddress()).toLowerCase()}`;
         const j = await createJurisdiction(from, {
             members: [member.address], amounts: [REP(1000)],
-            modules: [["autonet", { substrate: { challengeWindow: 3600, charter: CHARTER, epochRules: "2", genesisRoot: GENESIS, serviceFeeBps: 250, feeTreasuryBps: 5000 } }]],
+            modules: [["autonet", { substrate: { challengeWindow: 3600, charter: CHARTER, epochRules: "2", serviceFeeBps: 250, feeTreasuryBps: 5000 } }]],
             keys: [parityKey], values: [(10n ** 30n).toString()],
         });
         return { j, d: await s.setups.autonet.deploymentOf(j.installs.autonet.id) };
@@ -35,13 +31,10 @@ describe("AutonetSetup", function () {
         const { j, d } = await launch(launcher, usdc);
 
         const substrate = autonet("Substrate", deployer).attach(d.substrate);
-        // ATN is named after the jurisdiction: its name and the first 8 characters of its RepToken symbol
-        expect([await substrate.name(), await substrate.symbol(), await substrate.decimals()]).to.deep.equal(["Jurisdiction ATN", "REPATN", 6n]);
         expect([await substrate.serviceFeeBps(), await substrate.feeTreasuryBps()]).to.deep.equal([250n, 5000n]);
-        expect(await substrate.vaultMinter()).to.equal(d.vault);
         expect(await substrate.treasury()).to.equal(j.core.registry);
+        expect(await substrate.registry()).to.equal(j.core.registry);
         expect(await substrate.governor()).to.equal(j.core.timelock);
-        expect(await substrate.genesisRoot()).to.equal(GENESIS);
         // Epoch anchors are single-choice elections: the election anchors, and the governor counts its options
         expect(await substrate.anchorer()).to.equal(d.anchorElection);
         expect(await j.dao.optionSources(d.anchorElection)).to.equal(true);
@@ -72,17 +65,25 @@ describe("AutonetSetup", function () {
         expect(await j.registry.getRegistryValue("modules.autonet"))
             .to.equal(`${(await s.setups.autonet.getAddress()).toLowerCase()}:${j.installs.autonet.id}`);
 
-        // The vault sells ATN at parity straight away
+        expect(await j.registry.getRegistryValue("jurisdiction.autonet.vault")).to.equal("");
+
+        // Services are paid in the index's tokens straight away: the provider gets the net, and the
+        // fee is split between the treasury and the tool pool
+        const U = await usdc.getAddress();
+        expect(await substrate["valueOf(address,uint256)"](U, 1_000_000)).to.equal(1_000_000n);
         await usdc.mint(buyer.address, 1_000_000);
-        await usdc.connect(buyer).approve(d.vault, 1_000_000);
-        await (await ethers.getContractAt("AutonetVault", d.vault)).connect(buyer).buy(await usdc.getAddress(), 1_000_000);
-        expect(await substrate.balanceOf(buyer.address)).to.equal(ATN(1));
+        await usdc.connect(buyer).approve(d.substrate, 1_000_000);
+        await substrate.connect(buyer).payForService(U, provider.address, 1_000_000, ethers.id("req"));
+        expect(await usdc.balanceOf(provider.address)).to.equal(975_000n);
+        expect(await substrate.treasuryOwed(U)).to.equal(12_500n);
+        expect(await substrate.toolShareTotal(U)).to.equal(12_500n);
     });
 
-    it("a second launch from the same setup still wires its own vault", async function () {
+    it("a second launch from the same setup wires its own Substrate and election", async function () {
         const usdc = await (await ethers.getContractFactory("TestERC20")).deploy("USD Coin", "USDC", 6, 0);
+        const first = await launch(launcher, usdc);
         const { d } = await launch(deployer, usdc);
-        expect(await autonet("Substrate", deployer).attach(d.substrate).vaultMinter()).to.equal(d.vault);
+        expect(d.substrate).to.not.equal(first.d.substrate);
         expect(await autonet("Substrate", deployer).attach(d.substrate).anchorer()).to.equal(d.anchorElection);
         expect(await s.setups.autonet.installations()).to.be.greaterThan(1n);
     });
@@ -92,13 +93,5 @@ describe("AutonetSetup", function () {
         expect(await j.registry.getRegistryValue("jurisdiction.autonet.charter")).to.equal("");
         expect(await j.registry.getRegistryValue("jurisdiction.autonet.substrate")).to.not.equal("");
         await expect(s.setups.autonet.installationOf(999)).to.be.revertedWithCustomError(s.setups.autonet, "UnknownInstallation");
-    });
-
-    it("derives ATN's symbol from the RepToken's: its first 8 characters and ATN", async function () {
-        const a = s.setups.autonet;
-        expect(await a.atnSymbol("REP")).to.equal("REPATN");
-        expect(await a.atnSymbol("ABCDEFGHIJ")).to.equal("ABCDEFGHATN");
-        expect(await a.atnSymbol("")).to.equal("ATN");
-        expect(await a.atnSymbol("ÄÖÜßàéîõü")).to.equal("ÄÖÜßàéîõATN");
     });
 });

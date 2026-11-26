@@ -105,7 +105,6 @@ describe("Core clones", function () {
             [await at("EconomyRepClaim", await s.setups.economy.claimImpl()), (c) => c.initialize(a, a, a)],
             [await at("ContentCourt", await s.setups.content_court.courtImpl()), (c) => c.initialize(a, a, a, a, cc)],
             [await at("ToolBond", await s.setups.autonet.toolBondImpl()), (c) => c.initialize(a, a, a, a, tb)],
-            [await at("AutonetVault", await s.setups.autonet.vaultImpl()), (c) => c.initialize(a, a, a)],
             [await at("AutonetRepClaim", await s.setups.autonet.repClaimImpl()), (c) => c.initialize(a, a, [], [])],
         ];
         for (const [c, init] of impls) await expect(init(c)).to.be.revertedWithCustomError(c, "InvalidInitialization");
@@ -117,7 +116,6 @@ describe("Core clones", function () {
             [await at("EconomyRepClaim", j.installs.economy.prepared.helpers[0]), (c) => c.initialize(a, a, a)],
             [await at("ContentCourt", j.installs.content_court.module), (c) => c.initialize(a, a, a, a, cc)],
             [await at("ToolBond", d.toolBond), (c) => c.initialize(a, a, a, a, tb)],
-            [await at("AutonetVault", d.vault), (c) => c.initialize(a, a, a)],
             [await at("AutonetRepClaim", d.repClaim), (c) => c.initialize(a, a, [], [])],
         ];
         for (const [c, init] of clones) {
@@ -130,8 +128,7 @@ describe("Core clones", function () {
         expect(await clones[2][0].rep()).to.equal(j.core.token);
         expect(await clones[2][0].treasury()).to.equal(j.core.registry);
         expect(await clones[3][0].timelock()).to.equal(j.core.timelock);
-        expect(await clones[4][0].registryAddress()).to.equal(j.core.registry);
-        expect(await clones[5][0].repToken()).to.equal(j.core.token);
+        expect(await clones[4][0].repToken()).to.equal(j.core.token);
     });
 
     describe("Autonet: the Substrate is an upgradeable proxy, the rest are clones", function () {
@@ -152,15 +149,14 @@ describe("Core clones", function () {
             const substrate = sub(d.substrate);
             expect(await substrate.governor()).to.equal(j.core.timelock);
             expect(await substrate.treasury()).to.equal(j.core.registry);
-            expect(await substrate.vaultMinter()).to.equal(d.vault);
+            expect(await substrate.registry()).to.equal(j.core.registry);
             expect(await substrate.anchorer()).to.equal(d.anchorElection);
-            expect(await substrate.name()).to.equal(`${await j.dao.name()} ATN`);
         });
 
         it("no implementation can be initialized, nor any of a launch's contracts again", async function () {
             const a = outsider.address;
             const init = {
-                Substrate: (c) => c.initialize(a, a, a, a, ethers.ZeroHash, "X", "X", 50, 0),
+                Substrate: (c) => c.initialize(a, a, a, a, 50, 0),
                 AnchorElection: (c) => c.initialize(a, a, a),
                 ServiceRegistry: (c) => c.initialize(a),
                 PaymentChannel: (c) => c.initialize(a, 1),
@@ -177,15 +173,15 @@ describe("Core clones", function () {
             }
         });
 
-        it("only the timelock upgrades it, by a constitutional proposal, and ATN keeps its address and state", async function () {
+        it("only the timelock upgrades it, by a constitutional proposal, and the pools keep their address and state", async function () {
             const next = await (await autonet("Substrate", deployer).deploy(...AUTONET_IMPLS[0][1])).getAddress();
             await expect(sub(d.substrate, outsider).upgradeToAndCall(next, "0x")).to.be.reverted;
-            const name = await sub(d.substrate).name();
+            const deployedAt = await sub(d.substrate).deployedAt();
             const call = [[d.substrate], [0n], [sub(d.substrate).interface.encodeFunctionData("upgradeToAndCall", [next, "0x"])]];
             const id = await govern(j.dao, m1, call, "Upgrade the Substrate");
             expect(await j.dao.proposalSupermajority(id)).to.equal(6667n);
             expect(await implOf(d.substrate)).to.equal(next);
-            expect(await sub(d.substrate).name()).to.equal(name);
+            expect(await sub(d.substrate).deployedAt()).to.equal(deployedAt);
             expect(await sub(d.substrate).governor()).to.equal(j.core.timelock);
         });
     });

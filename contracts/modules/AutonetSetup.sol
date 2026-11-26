@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
-import "../AutonetVault.sol";
 import "../AutonetRepClaim.sol";
 import "../ToolBond.sol";
 import "./ModuleSetup.sol";
-import "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
-import "@openzeppelin/contracts/governance/IGovernor.sol";
 import {Clones} from "@openzeppelin/contracts/proxy/Clones.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 
@@ -16,8 +13,8 @@ interface IOptionSourceAdmin {
 
 /// The Substrate's setup (the setup calls it on a fresh proxy, after the contracts that need its address)
 interface ISubstrateInit {
-    function initialize(address treasury, address vaultMinter, address governor, address anchorer, bytes32 genesisRoot,
-        string calldata name, string calldata symbol, uint16 serviceFeeBps, uint16 feeTreasuryBps) external;
+    function initialize(address treasury, address governor, address anchorer, address registry, uint16 serviceFeeBps,
+        uint16 feeTreasuryBps) external;
 }
 
 interface IAnchorElectionInit {
@@ -34,7 +31,7 @@ interface IPaymentChannelInit {
 
 /// @title AutonetSetup
 /// @notice The `autonet` module: a jurisdiction's whole Autonet layer in one transaction. The
-///         Substrate, AnchorElection, AutonetVault, AutonetRepClaim, ToolBond, ServiceRegistry and
+///         Substrate, AnchorElection, AutonetRepClaim, ToolBond, ServiceRegistry and
 ///         PaymentChannel, wired to the jurisdiction's timelock (governor), Registry (treasury)
 ///         and RepToken. Attaching it grants the REP claim minter rights and the bond slasher rights,
 ///         approves the AnchorElection as an option source on the governor (each epoch anchor is a
@@ -46,24 +43,26 @@ interface IPaymentChannelInit {
 ///
 ///         Every contract comes from an implementation fixed when this contract is deployed, so a
 ///         preparer chooses parameters but never the code. The Substrate is an ERC-1967 proxy (UUPS)
-///         only the jurisdiction's timelock can upgrade, by a constitutional proposal, so ATN keeps its
-///         address across fixes; the others are clones (EIP-1167). Each is initialized in the same
-///         transaction. The proxy is created first and initialized last: the vault (its minter) and
-///         the election (its anchorer) need its address, and it needs theirs.
+///         only the jurisdiction's timelock can upgrade, by a constitutional proposal, so the pools
+///         keep their address across fixes; the others are clones (EIP-1167). Each is initialized in
+///         the same transaction. The proxy is created first and initialized after the election: the
+///         election (its anchorer) needs its address, and it needs the election's.
+///
+///         Services are paid in the tokens of the jurisdiction's value index (`jurisdiction.parity.*`
+///         in the Registry): the Substrate collects a fee on each payment, sends `feeTreasuryBps` of it
+///         to the treasury and pools the rest for the tools.
 contract AutonetSetup is ModuleSetup {
     struct AutonetParams {
         uint256 challengeWindow;   // PaymentChannel
         string charter;            // the charter's JSON text the daemons follow ('' = none recorded)
         string epochRules;         // the epoch math version the daemons must support ('' = none recorded)
-        bytes32 genesisRoot;       // Substrate's ATN genesis claim root, carried over by a fork or split (0 = none)
         uint16 serviceFeeBps;      // Substrate's service fee, 50..1000 (the Substrate enforces it); governed afterwards
-        uint16 feeTreasuryBps;     // the fee's share to the treasury, at most 9000; the rest burns into the tool pool
+        uint16 feeTreasuryBps;     // the fee's share to the treasury, at most 9000; the rest goes to the tool pools
     }
 
     struct Deployment {
         address substrate;
         address anchorElection;
-        address vault;
         address repClaim;
         address toolBond;
         address serviceRegistry;
@@ -78,7 +77,6 @@ contract AutonetSetup is ModuleSetup {
     address public immutable paymentChannelImpl;
     address public immutable anchorElectionImpl;
     address public immutable toolBondImpl;
-    address public immutable vaultImpl;
     address public immutable repClaimImpl;
 
     mapping(uint256 => Deployment) private _deployments;
@@ -89,7 +87,6 @@ contract AutonetSetup is ModuleSetup {
         address _paymentChannelImpl,
         address _anchorElectionImpl,
         address _toolBondImpl,
-        address _vaultImpl,
         address _repClaimImpl
     ) {
         substrateImpl = _substrateImpl;
@@ -97,7 +94,6 @@ contract AutonetSetup is ModuleSetup {
         paymentChannelImpl = _paymentChannelImpl;
         anchorElectionImpl = _anchorElectionImpl;
         toolBondImpl = _toolBondImpl;
-        vaultImpl = _vaultImpl;
         repClaimImpl = _repClaimImpl;
     }
 
@@ -117,14 +113,11 @@ contract AutonetSetup is ModuleSetup {
 
         // The proxy first, uninitialized (nothing outside this transaction sees it so), for its address
         d.substrate = address(new ERC1967Proxy(substrateImpl, ""));
-        d.vault = Clones.clone(vaultImpl);
-        AutonetVault(d.vault).initialize(d.substrate, core.registry, core.timelock);
         d.anchorElection = Clones.clone(anchorElectionImpl);
         IAnchorElectionInit(d.anchorElection).initialize(d.substrate, core.governor, core.token);
-        // The timelock governs it, the vault mints, the election anchors epochs; ATN is named after
-        // the jurisdiction
-        ISubstrateInit(d.substrate).initialize(core.registry, d.vault, core.timelock, d.anchorElection, s.genesisRoot,
-            string.concat(IGovernor(core.governor).name(), " ATN"), atnSymbol(IERC20Metadata(core.token).symbol()),
+        // The Registry is the treasury and holds the value index; the timelock governs; the election
+        // anchors epochs
+        ISubstrateInit(d.substrate).initialize(core.registry, core.timelock, d.anchorElection, core.registry,
             s.serviceFeeBps, s.feeTreasuryBps);
 
         d.repClaim = Clones.clone(repClaimImpl);
@@ -140,45 +133,30 @@ contract AutonetSetup is ModuleSetup {
         return d.substrate;
     }
 
-    /// @notice ATN's symbol for a RepToken symbol: its first 8 characters and "ATN" (REP gives REPATN),
-    ///         at most 11 characters, as MetaMask allows. A multibyte character is never cut in half.
-    function atnSymbol(string memory repSymbol) public pure returns (string memory) {
-        bytes memory b = bytes(repSymbol);
-        uint256 end;
-        for (uint256 chars; end < b.length && chars < 8; chars++) {
-            uint8 c = uint8(b[end]);
-            end += c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
-        }
-        if (end > b.length) end = b.length;
-        bytes memory head = new bytes(end);
-        for (uint256 i; i < end; i++) head[i] = b[i];
-        return string.concat(string(head), "ATN");
-    }
-
     function _describe(uint256 id, Core memory core, Prepared memory p) internal view override {
         Deployment memory d = _deployments[id];
-        p.helpers = new address[](6);
-        (p.helpers[0], p.helpers[1], p.helpers[2], p.helpers[3]) = (d.vault, d.repClaim, d.toolBond, d.serviceRegistry);
-        (p.helpers[4], p.helpers[5]) = (d.paymentChannel, d.anchorElection);
+        p.helpers = new address[](5);
+        (p.helpers[0], p.helpers[1], p.helpers[2]) = (d.repClaim, d.toolBond, d.serviceRegistry);
+        (p.helpers[3], p.helpers[4]) = (d.paymentChannel, d.anchorElection);
         _repGrants(p, core.token, _one(d.repClaim), _one(d.toolBond));
         _optionSource(p, core.governor, d.anchorElection);
-        string[11] memory n = ["substrate", "vault", "rep_claim", "tool_bond", "service_registry",
+        string[10] memory n = ["substrate", "rep_claim", "tool_bond", "service_registry",
             "payment_channel", "rep_token", "dao", "timelock", "registry", "anchor_election"];
-        address[11] memory a = [d.substrate, d.vault, d.repClaim, d.toolBond, d.serviceRegistry,
+        address[10] memory a = [d.substrate, d.repClaim, d.toolBond, d.serviceRegistry,
             d.paymentChannel, core.token, core.governor, core.timelock, address(core.registry), d.anchorElection];
-        string[] memory names = new string[](11);
-        address[] memory addrs = new address[](11);
-        for (uint256 i = 0; i < 11; i++) (names[i], addrs[i]) = (n[i], a[i]);
+        string[] memory names = new string[](10);
+        address[] memory addrs = new address[](10);
+        for (uint256 i = 0; i < 10; i++) (names[i], addrs[i]) = (n[i], a[i]);
         _entries(p, "jurisdiction.autonet.", names, addrs);
         // The charter and the epoch rules version, each recorded only when given
         bool charter = bytes(d.charter).length > 0;
         bool rules = bytes(d.epochRules).length > 0;
         if (!charter && !rules) return;
-        uint256 n2 = 11 + (charter ? 1 : 0) + (rules ? 1 : 0);
+        uint256 n2 = 10 + (charter ? 1 : 0) + (rules ? 1 : 0);
         string[] memory keys = new string[](n2);
         string[] memory values = new string[](n2);
-        for (uint256 i = 0; i < 11; i++) (keys[i], values[i]) = (p.registryKeys[i], p.registryValues[i]);
-        if (charter) (keys[11], values[11]) = ("jurisdiction.autonet.charter", d.charter);
+        for (uint256 i = 0; i < 10; i++) (keys[i], values[i]) = (p.registryKeys[i], p.registryValues[i]);
+        if (charter) (keys[10], values[10]) = ("jurisdiction.autonet.charter", d.charter);
         if (rules) (keys[n2 - 1], values[n2 - 1]) = ("jurisdiction.autonet.epoch_rules", d.epochRules);
         (p.registryKeys, p.registryValues) = (keys, values);
     }

@@ -80,8 +80,8 @@ describe("Reward epochs", function () {
 
         it("an Autonet operator gets no delegate pay on its own owner's REP", async function () {
             const { autonet, registerAgent } = require("./helpers/autonet");
-            const substrate = await autonet("Substrate", deployer).deploy(ethers.ZeroAddress, deployer.address, timelock.address,
-                ethers.ZeroAddress, ethers.ZeroHash, "Test ATN", "TSTATN", 250, 5000);
+            const substrate = await autonet("Substrate", deployer).deploy(ethers.ZeroAddress, timelock.address,
+                ethers.ZeroAddress, await registry.getAddress(), 250, 5000);
             await registerAgent(substrate, outsider, "0x01", alice); // outsider is alice's operator
             await repToken.connect(alice).delegate(outsider.address);  // 600, the household's own
             await repToken.connect(carol).delegate(outsider.address);  // 100 from someone else

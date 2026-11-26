@@ -177,7 +177,7 @@ describe("Supermajority for constitutional proposals", function () {
         it("attaching any module that grants token rights is protected: Autonet, the Economy, the content court", async function () {
             const j = await dao();
             const s = j.s;
-            const autonet = await prepare(s, a, j.core, "autonet", { substrate: { challengeWindow: 3600, charter: CHARTER_JSON, epochRules: "2", genesisRoot: ethers.ZeroHash, serviceFeeBps: 250, feeTreasuryBps: 5000 } });
+            const autonet = await prepare(s, a, j.core, "autonet", { substrate: { challengeWindow: 3600, charter: CHARTER_JSON, epochRules: "2", serviceFeeBps: 250, feeTreasuryBps: 5000 } });
             const attach = await s.processor.installCalls(await autonet.setup.getAddress(), autonet.id);
             const { id: attachId } = await propose(j.dao, attach, "Attach Autonet");
             expect(await j.dao.proposalSupermajority(attachId)).to.equal(6667n);
@@ -194,7 +194,7 @@ describe("Supermajority for constitutional proposals", function () {
         it("detaching an Autonet attached at creation is protected (it clears the charter)", async function () {
             const j = await createJurisdiction(a, {
                 members: [a.address], amounts: [REP(1000)], votingPeriod: 60,
-                modules: [["autonet", { substrate: { challengeWindow: 3600, charter: CHARTER_JSON, epochRules: "2", genesisRoot: ethers.ZeroHash, serviceFeeBps: 250, feeTreasuryBps: 5000 } }]],
+                modules: [["autonet", { substrate: { challengeWindow: 3600, charter: CHARTER_JSON, epochRules: "2", serviceFeeBps: 250, feeTreasuryBps: 5000 } }]],
             });
             await j.rep.connect(a).delegate(a.address);
             await time.increase(1);

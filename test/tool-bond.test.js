@@ -2,24 +2,26 @@ const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
 
-const { autonet, registerAgent, anchorArgs } = require("./helpers/autonet");
+const { autonet, registerAgent, anchorArgs, claimLeaf } = require("./helpers/autonet");
 const { deployClone } = require("./helpers/clones");
 
-// ToolBond against the real Substrate, a RepToken and a Registry holding the charter. The deployer is
-// the Substrate's vault minter (to fund accounts with ATN), the RepToken's admin (to grant the bond
-// slasher rights) and the Registry's owner; a plain signer is the timelock, so it anchors epochs and
-// rules on verdicts directly.
+// ToolBond against the real Substrate, a RepToken and a Registry holding the charter and the value
+// index (a 6-decimal USDC at parity 1e30, so 1 USDC is 1 value unit). The deployer mints the test
+// tokens, is the RepToken's admin (to grant the bond slasher rights) and the Registry's owner; a plain
+// signer is the timelock, so it anchors epochs and rules on verdicts directly.
 //
 // REP: a1 300, a2 200, a3 100, author 400 (total 1000). The charter has two value axes.
 describe("ToolBond", function () {
     let deployer, timelock, author, a1, a2, a3, outsider;
-    let substrate, rep, registry, bond, treasury;
+    let substrate, rep, registry, bond, treasury, usdc, TOKEN;
 
-    const ATN = (n) => ethers.parseUnits(String(n), 6);
+    const USD = (n) => ethers.parseUnits(String(n), 6);
+    const PARITY_ONE = 10n ** 30n; // 1 unit of a 6-decimal token = 1e6 value units
+    const parityKey = (token) => `jurisdiction.parity.${token.toLowerCase()}`;
     const REP = (n) => ethers.parseEther(String(n));
     const ONE = ethers.parseEther("1");
     const DIGEST = ethers.id("tool manifest v1");
-    const MIN_STAKE = ATN(100);
+    const MIN_STAKE = USD(100);
     const DAY = 86400;
     const PARAMS = {
         minStake: MIN_STAKE, revealWindow: DAY, degradeBps: 1000, authorSlashBps: 10000, unbondDelay: 14 * DAY,
@@ -41,9 +43,21 @@ describe("ToolBond", function () {
     const malware = (digest = DIGEST) => review({ m: 1, digest });
     const clean = (digest = DIGEST) => review({ digest });
 
-    async function fund(signer, amount) {
-        await substrate.mintFromVault(signer.address, amount);
-        await substrate.connect(signer).approve(await bond.getAddress(), ethers.MaxUint256);
+    async function fund(signer, amount, token = usdc) {
+        await token.mint(signer.address, amount);
+        await token.connect(signer).approve(await bond.getAddress(), ethers.MaxUint256);
+    }
+
+    // A token of the index: a mock with `decimals`, at `parity`
+    async function indexToken(decimals = 6, parity = PARITY_ONE, name = "MockIndexToken", args = null) {
+        const t = await ethers.deployContract(name, args ?? [`T${decimals}`, `T${decimals}`, decimals]);
+        await registry.editRegistry(parityKey(await t.getAddress()), parity.toString());
+        return t;
+    }
+
+    // The treasury's due: what it was paid and what it is owed
+    async function treasuryHas(token = TOKEN) {
+        return (await usdc.attach(token).balanceOf(treasury)) + (await bond.treasuryOwed(token));
     }
 
     // Commit a batch for the current epoch
@@ -101,16 +115,18 @@ describe("ToolBond", function () {
         registry = await deployClone("Registry", deployer.address, ethers.ZeroAddress);
         await registry.editRegistry("jurisdiction.autonet.charter", CHARTER);
         treasury = await registry.getAddress();
-        substrate = await autonet("Substrate", deployer).deploy(ethers.ZeroAddress, deployer.address, timelock.address, ethers.ZeroAddress, ethers.ZeroHash, "Test ATN", "TSTATN", 250, 5000);
+        usdc = await indexToken(6, PARITY_ONE, "MockIndexToken", ["USD Coin", "USDC", 6]);
+        TOKEN = await usdc.getAddress();
+        substrate = await autonet("Substrate", deployer).deploy(treasury, timelock.address, ethers.ZeroAddress, treasury, 250, 5000);
         bond = await deployClone("ToolBond", await substrate.getAddress(),
             await rep.getAddress(), treasury, timelock.address, PARAMS);
         await rep.setSlasher(await bond.getAddress(), true);
 
         await registerAgent(substrate, author, "0x01");
         await substrate.connect(author).registerTool(DIGEST);
-        await fund(author, ATN(1000));
-        await bond.connect(author).bond(DIGEST, MIN_STAKE);
-        for (const s of [a1, a2, a3, outsider]) await fund(s, ATN(100));
+        await fund(author, USD(1000));
+        await bond.connect(author).bond(DIGEST, TOKEN, MIN_STAKE);
+        for (const s of [a1, a2, a3, outsider]) await fund(s, USD(100));
         await time.increase(1);
     });
 
@@ -133,10 +149,10 @@ describe("ToolBond", function () {
         it("only the tool's Substrate author can bond, and the tool counts once the stake reaches the minimum", async function () {
             const d2 = ethers.id("tool manifest v2");
             await substrate.connect(author).registerTool(d2);
-            await expect(bond.connect(outsider).bond(d2, MIN_STAKE)).to.be.revertedWithCustomError(bond, "NotAuthor");
-            await bond.connect(author).bond(d2, ATN(60));
+            await expect(bond.connect(outsider).bond(d2, TOKEN, MIN_STAKE)).to.be.revertedWithCustomError(bond, "NotAuthor");
+            await bond.connect(author).bond(d2, TOKEN, USD(60));
             expect(await bond.isBonded(d2)).to.equal(false);
-            await bond.connect(author).bond(d2, ATN(40));
+            await bond.connect(author).bond(d2, TOKEN, USD(40));
             expect(await bond.isBonded(d2)).to.equal(true);
         });
 
@@ -152,9 +168,104 @@ describe("ToolBond", function () {
             await expect(bond.connect(author).withdraw(DIGEST)).to.be.revertedWithCustomError(bond, "RoundActive");
             await bond.finalize(DIGEST, epoch, 10);
             await expect(bond.connect(outsider).withdraw(DIGEST)).to.be.revertedWithCustomError(bond, "NotAuthor");
-            const before = await substrate.balanceOf(author.address);
+            const before = await usdc.balanceOf(author.address);
             await bond.connect(author).withdraw(DIGEST);
-            expect(await substrate.balanceOf(author.address)).to.equal(before + MIN_STAKE);
+            expect(await usdc.balanceOf(author.address)).to.equal(before + MIN_STAKE);
+        });
+    });
+
+    describe("index tokens", function () {
+        const D2 = ethers.id("tool manifest v2");
+
+        beforeEach(async function () {
+            await substrate.connect(author).registerTool(D2);
+        });
+
+        it("a bond takes only a token of the index, and keeps it while it holds anything", async function () {
+            const stray = await ethers.deployContract("MockIndexToken", ["Stray", "STR", 6]); // no parity
+            await fund(author, USD(500), stray);
+            await expect(bond.connect(author).bond(D2, await stray.getAddress(), MIN_STAKE))
+                .to.be.revertedWithCustomError(bond, "NotInIndex");
+            const dai = await indexToken(18, 10n ** 18n);
+            await fund(author, ethers.parseEther("500"), dai);
+            await expect(bond.connect(author).bond(DIGEST, await dai.getAddress(), ethers.parseEther("1")))
+                .to.be.revertedWithCustomError(bond, "WrongToken");
+            // Once everything left, the tool can bond in another token
+            await bond.connect(author).requestUnbond(DIGEST);
+            await time.increase(PARAMS.unbondDelay + 1);
+            await bond.connect(author).withdraw(DIGEST);
+            await expect(bond.connect(author).bond(DIGEST, await dai.getAddress(), ethers.parseEther("100")))
+                .to.emit(bond, "Bonded").withArgs(DIGEST, author.address, await dai.getAddress(),
+                    ethers.parseEther("100"), ethers.parseEther("100"), USD(100));
+            expect(await bond.isBonded(DIGEST)).to.equal(true);
+        });
+
+        it("values an 18-decimal token at its parity: 1 DAI at 1e18 is one unit", async function () {
+            const dai = await indexToken(18, 10n ** 18n);
+            await fund(author, ethers.parseEther("500"), dai);
+            await bond.connect(author).bond(D2, await dai.getAddress(), ethers.parseEther("99"));
+            expect(await bond.isBonded(D2)).to.equal(false);
+            await bond.connect(author).bond(D2, await dai.getAddress(), ethers.parseEther("1"));
+            expect((await bond.bonds(D2)).value).to.equal(USD(100));
+            expect(await bond.isBonded(D2)).to.equal(true);
+        });
+
+        it("a deposit keeps the value it was posted at: a parity edit or delisting unbonds nothing", async function () {
+            await registry.editRegistry(parityKey(TOKEN), (PARITY_ONE / 2n).toString()); // USDC now counts half
+            expect(await bond.isBonded(DIGEST)).to.equal(true);
+            await bond.connect(author).bond(D2, TOKEN, MIN_STAKE); // posted at the new parity: worth 50
+            expect((await bond.bonds(D2)).value).to.equal(USD(50));
+            expect(await bond.isBonded(D2)).to.equal(false);
+            await registry.editRegistry(parityKey(TOKEN), "");      // out of the index
+            expect(await bond.isBonded(DIGEST)).to.equal(true);
+            await expect(bond.connect(author).bond(D2, TOKEN, MIN_STAKE)).to.be.revertedWithCustomError(bond, "NotInIndex");
+            // Bounties still go in the bond's token: they are paid out in it, whatever its index value
+            await bond.connect(a1).addBounty(DIGEST, USD(5));
+            expect((await bond.bonds(DIGEST)).bounty).to.equal(USD(5));
+        });
+
+        it("a token that takes a cut on transfer is refused", async function () {
+            const cut = await indexToken(6, PARITY_ONE, "CutToken", [100]); // 1%
+            await fund(author, USD(500), cut);
+            await expect(bond.connect(author).bond(D2, await cut.getAddress(), MIN_STAKE))
+                .to.be.revertedWithCustomError(bond, "ShortReceipt").withArgs(MIN_STAKE, MIN_STAKE * 99n / 100n);
+        });
+
+        it("a token whose transfers return nothing bonds and pays out", async function () {
+            const usdt = await ethers.deployContract("NoReturnToken", []);
+            await registry.editRegistry(parityKey(await usdt.getAddress()), PARITY_ONE.toString());
+            await usdt.mint(author.address, MIN_STAKE);
+            await usdt.connect(author).approve(await bond.getAddress(), MIN_STAKE);
+            await bond.connect(author).bond(D2, await usdt.getAddress(), MIN_STAKE);
+            expect(await bond.isBonded(D2)).to.equal(true);
+            await bond.connect(author).requestUnbond(D2);
+            await time.increase(PARAMS.unbondDelay + 1);
+            await bond.connect(author).withdraw(D2);
+            expect(await usdt.balanceOf(author.address)).to.equal(MIN_STAKE);
+        });
+
+        it("a paused token holds up only its own payout, never a verdict or a claim", async function () {
+            const paused = await indexToken(6, PARITY_ONE, "PausableToken", []);
+            const P = await paused.getAddress();
+            await fund(author, USD(500), paused);
+            await bond.connect(author).bond(D2, P, MIN_STAKE);
+            await fund(outsider, USD(100), paused);
+            await registry.editRegistry("jurisdiction.autonet.mint_gate_rep_bps", "10000");
+            await bond.connect(outsider).addBounty(D2, USD(100));
+            const epoch = await epochWith([[a1, [malware(D2)]], [a2, [malware(D2)]]]);
+            await paused.setPaused(true);
+            await bond.finalize(D2, epoch, 10);
+            await bond.claim(D2, epoch, a1.address);
+            expect(await bond.owed(a1.address, P)).to.equal(USD(30));
+            const index = await anchor(leaf(D2, 10000));
+            await expect(bond.conclude(D2, index, 10000, [])).to.emit(bond, "MalwareSlashed");
+            expect(await bond.treasuryOwed(P)).to.equal(MIN_STAKE);
+            await expect(bond.payOut(a1.address, P)).to.be.reverted;
+            await paused.setPaused(false);
+            await expect(bond.payOut(a1.address, P)).to.emit(bond, "PaidOut").withArgs(a1.address, P, USD(30));
+            await bond.payTreasury(P);
+            expect(await paused.balanceOf(treasury)).to.equal(MIN_STAKE);
+            await expect(bond.payOut(a1.address, P)).to.be.revertedWithCustomError(bond, "NothingToClaim");
         });
     });
 
@@ -167,49 +278,51 @@ describe("ToolBond", function () {
             return epochWith([[a1, [clean()]], [a2, [clean()]]]);
         }
 
+        // The claim makes the part owed; anyone pays it out
         async function paid(epoch, signer) {
-            const before = await substrate.balanceOf(signer.address);
+            const before = await usdc.balanceOf(signer.address);
             await bond.claim(DIGEST, epoch, signer.address);
-            return await substrate.balanceOf(signer.address) - before;
+            if (await bond.owed(signer.address, TOKEN) > 0n) await bond.connect(outsider).payOut(signer.address, TOKEN);
+            return await usdc.balanceOf(signer.address) - before;
         }
 
         it("anyone adds to a bonded tool's bounty", async function () {
-            await expect(bond.connect(outsider).addBounty(ethers.id("no bond"), ATN(1))).to.be.revertedWithCustomError(bond, "NotBonded");
-            await bond.connect(author).addBounty(DIGEST, ATN(30));
-            await expect(bond.connect(outsider).addBounty(DIGEST, ATN(20)))
-                .to.emit(bond, "BountyAdded").withArgs(DIGEST, outsider.address, ATN(20), ATN(50));
-            expect((await bond.bonds(DIGEST)).bounty).to.equal(ATN(50));
+            await expect(bond.connect(outsider).addBounty(ethers.id("no bond"), USD(1))).to.be.revertedWithCustomError(bond, "NotBonded");
+            await bond.connect(author).addBounty(DIGEST, USD(30));
+            await expect(bond.connect(outsider).addBounty(DIGEST, USD(20)))
+                .to.emit(bond, "BountyAdded").withArgs(DIGEST, outsider.address, USD(20), USD(50));
+            expect((await bond.bonds(DIGEST)).bounty).to.equal(USD(50));
         });
 
         it("a round pays each review bounty x its REP / the REP needed x its accuracy", async function () {
             await registry.editRegistry(GATE, "10000"); // a tool needs all 1000 REP
-            await bond.connect(author).addBounty(DIGEST, ATN(100));
+            await bond.connect(author).addBounty(DIGEST, USD(100));
             const epoch = await agreeingRound();
             await bond.finalize(DIGEST, epoch, 10);
             const b = await bond.roundBounty(DIGEST, epoch);
-            expect(b.base).to.equal(ATN(100));
+            expect(b.base).to.equal(USD(100));
             expect(b.need).to.equal(REP(1000));
-            expect(b.pool).to.equal(ATN(50));
-            expect((await bond.bonds(DIGEST)).bounty).to.equal(ATN(50));
+            expect(b.pool).to.equal(USD(50));
+            expect((await bond.bonds(DIGEST)).bounty).to.equal(USD(50));
             await expect(bond.claim(DIGEST, epoch, a1.address))
-                .to.emit(bond, "BountyPaid").withArgs(DIGEST, epoch, a1.address, ATN(30));
-            expect(await paid(epoch, a2)).to.equal(ATN(20));
+                .to.emit(bond, "BountyPaid").withArgs(DIGEST, epoch, a1.address, USD(30));
+            expect(await paid(epoch, a2)).to.equal(USD(20));
         });
 
         it("parts that would overspend the bounty are scaled down together", async function () {
             // The default gate is 1% of REP (10): a1 alone covers it many times over
-            await bond.connect(author).addBounty(DIGEST, ATN(100));
+            await bond.connect(author).addBounty(DIGEST, USD(100));
             const epoch = await agreeingRound();
             await bond.finalize(DIGEST, epoch, 10);
             expect((await bond.roundBounty(DIGEST, epoch)).need).to.equal(REP(10));
             expect((await bond.bonds(DIGEST)).bounty).to.equal(0n);
-            expect(await paid(epoch, a1)).to.equal(ATN(60));
-            expect(await paid(epoch, a2)).to.equal(ATN(40));
+            expect(await paid(epoch, a1)).to.equal(USD(60));
+            expect(await paid(epoch, a2)).to.equal(USD(40));
         });
 
         it("a malformed gate reads as the default", async function () {
             await registry.editRegistry(GATE, "50%");
-            await bond.connect(author).addBounty(DIGEST, ATN(1));
+            await bond.connect(author).addBounty(DIGEST, USD(1));
             const epoch = await agreeingRound();
             await bond.finalize(DIGEST, epoch, 10);
             expect((await bond.roundBounty(DIGEST, epoch)).need).to.equal(REP(10));
@@ -218,12 +331,12 @@ describe("ToolBond", function () {
         it("a sanctioned reviewer or household takes nothing, and its part stays in the bounty", async function () {
             await registry.editRegistry(GATE, "10000");
             await registry.editRegistry(sanctionKey(a2.address), '{"until": 99999999999, "reason": "spam"}');
-            await bond.connect(author).addBounty(DIGEST, ATN(100));
+            await bond.connect(author).addBounty(DIGEST, USD(100));
             const epoch = await agreeingRound();
             await bond.finalize(DIGEST, epoch, 10);
-            expect((await bond.bonds(DIGEST)).bounty).to.equal(ATN(70));
+            expect((await bond.bonds(DIGEST)).bounty).to.equal(USD(70));
             await expect(bond.claim(DIGEST, epoch, a2.address)).to.not.emit(bond, "BountyPaid");
-            expect(await paid(epoch, a1)).to.equal(ATN(30));
+            expect(await paid(epoch, a1)).to.equal(USD(30));
         });
 
         it("reads a sanction as in force unless it is JSON with an integer until already past", async function () {
@@ -237,14 +350,17 @@ describe("ToolBond", function () {
         });
 
         it("what's left goes to the treasury when the author withdraws, never to the author", async function () {
-            await bond.connect(outsider).addBounty(DIGEST, ATN(7));
+            await bond.connect(outsider).addBounty(DIGEST, USD(7));
             await bond.connect(author).requestUnbond(DIGEST);
             await time.increase(PARAMS.unbondDelay + 1);
-            const [before, treasuryBefore] = [await substrate.balanceOf(author.address), await substrate.balanceOf(treasury)];
+            const before = await usdc.balanceOf(author.address);
             await expect(bond.connect(author).withdraw(DIGEST))
-                .to.emit(bond, "Unbonded").withArgs(DIGEST, author.address, MIN_STAKE, ATN(7));
-            expect(await substrate.balanceOf(author.address) - before).to.equal(MIN_STAKE);
-            expect(await substrate.balanceOf(treasury) - treasuryBefore).to.equal(ATN(7));
+                .to.emit(bond, "Unbonded").withArgs(DIGEST, author.address, MIN_STAKE, USD(7));
+            expect(await usdc.balanceOf(author.address) - before).to.equal(MIN_STAKE);
+            expect(await bond.treasuryOwed(TOKEN)).to.equal(USD(7));
+            await expect(bond.connect(outsider).payTreasury(TOKEN)).to.emit(bond, "TreasuryPaid").withArgs(TOKEN, USD(7));
+            expect(await usdc.balanceOf(treasury)).to.equal(USD(7));
+            await expect(bond.payTreasury(TOKEN)).to.be.revertedWithCustomError(bond, "NothingToClaim");
         });
     });
 
@@ -282,12 +398,12 @@ describe("ToolBond", function () {
             expect((await bond.reviewOf(DIGEST, epoch, a1.address)).accuracy).to.equal(ONE);
         });
 
-        it("a commit needs its household's REP at the epoch's start, once per epoch, and takes no ATN", async function () {
+        it("a commit needs its household's REP at the epoch's start, once per epoch, and takes no tokens", async function () {
             await expect(commit(outsider, [clean()])).to.be.revertedWithCustomError(bond, "NoWeight");
-            const before = await substrate.balanceOf(a1.address);
+            const before = await usdc.balanceOf(a1.address);
             await commit(a1, [clean()]);
             await expect(commit(a1, [clean()])).to.be.revertedWithCustomError(bond, "AlreadyCommitted");
-            expect(await substrate.balanceOf(a1.address)).to.equal(before);
+            expect(await usdc.balanceOf(a1.address)).to.equal(before);
         });
 
         it("reveals come after the anchor, within the window, matching the commit; anyone can relay them", async function () {
@@ -351,7 +467,7 @@ describe("ToolBond", function () {
     });
 
     describe("settlement", function () {
-        it("accuracy weighs every field and axis the same; REP moves from inaccurate to accurate reviews, no ATN", async function () {
+        it("accuracy weighs every field and axis the same; REP moves from inaccurate to accurate reviews, no tokens", async function () {
             const epoch = await epochWith([
                 [a1, [clean()]],
                 [a2, [clean()]],
@@ -372,9 +488,8 @@ describe("ToolBond", function () {
             // a3 against a1 and a2: 0.25 x 3, 0.5 x 2, malware 0: 1.75 / 6
             expect((await bond.reviewOf(DIGEST, epoch, a3.address)).accuracy).to.be.within(291666666666666660n, 291666666666666670n);
 
-            const atn = await Promise.all([a1, a2, a3].map((s) => substrate.balanceOf(s.address)));
             await claimAll(epoch, [a1, a2, a3]);
-            for (const [i, s] of [a1, a2, a3].entries()) expect(await substrate.balanceOf(s.address)).to.equal(atn[i]);
+            for (const s of [a1, a2, a3]) expect(await bond.owed(s.address, TOKEN)).to.equal(0);
             // No REP created; rounding leaves a few wei burned
             expect(await rep.totalSupply()).to.be.within(REP(1000) - 10n, REP(1000));
             expect(await rep.balanceOf(a3.address)).to.be.lessThan(REP(100));
@@ -454,8 +569,8 @@ describe("ToolBond", function () {
             await malwareRound();
             await expect(bond.conclude(DIGEST, 0, 8333, [])).to.be.revertedWithCustomError(bond, "BadProof");
             await expect(bond.conclude(ethers.id("no bond"), 0, 8333, [])).to.be.revertedWithCustomError(bond, "NotBonded");
-            // A two-leaf close: the tool next to a mint leaf
-            const mintLeaf = ethers.keccak256(ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(["address", "uint256"], [a1.address, 5])));
+            // A two-leaf close: the tool next to an earner's claim leaf
+            const mintLeaf = claimLeaf(a1.address, [TOKEN], [5]);
             const index = await anchor(pair(leaf(DIGEST, 8333), mintLeaf));
             await expect(bond.conclude(DIGEST, index, 8333, [ethers.ZeroHash])).to.be.revertedWithCustomError(bond, "BadProof");
             // The share is the close's: another one doesn't prove
@@ -472,16 +587,17 @@ describe("ToolBond", function () {
             expect([v.malware, v.cleared, v.share, v.repBurned]).to.deep.equal([BY_REVIEWERS, false, SHARE, burned]);
             expect(v.concludedAt).to.equal(await time.latest());
             expect((await bond.bonds(DIGEST)).stake).to.equal(MIN_STAKE - slashed);
-            expect(await substrate.balanceOf(treasury)).to.equal(slashed);
+            expect(await bond.treasuryOwed(TOKEN)).to.equal(slashed);
+            expect((await bond.bonds(DIGEST)).value).to.equal(MIN_STAKE - slashed);
             expect(await rep.balanceOf(author.address)).to.equal(REP(400) - burned);
             await expect(bond.conclude(DIGEST, index, 8333, [mintLeaf])).to.be.revertedWithCustomError(bond, "WrongStage");
 
             // What's left leaves with the author as usual
             await bond.connect(author).requestUnbond(DIGEST);
             await time.increase(PARAMS.unbondDelay + 1);
-            const before = await substrate.balanceOf(author.address);
+            const before = await usdc.balanceOf(author.address);
             await bond.connect(author).withdraw(DIGEST);
-            expect(await substrate.balanceOf(author.address) - before).to.equal(MIN_STAKE - slashed);
+            expect(await usdc.balanceOf(author.address) - before).to.equal(MIN_STAKE - slashed);
         });
 
         it("half or less saying yes concludes clean", async function () {
@@ -503,7 +619,7 @@ describe("ToolBond", function () {
             // share 1 and authorSlashBps 100%: all 400, though only a3's 100 said yes
             expect(await rep.balanceOf(author.address)).to.equal(0);
             expect((await bond.bonds(DIGEST)).stake).to.equal(0);
-            expect(await substrate.balanceOf(treasury)).to.equal(MIN_STAKE);
+            expect(await treasuryHas()).to.equal(MIN_STAKE);
         });
 
         it("the DAO clears a reviewers' verdict at any time, and the REP burned for it goes back to the household", async function () {
@@ -526,9 +642,10 @@ describe("ToolBond", function () {
             await malwareRound();
             await concludeTool();
             const slashed = MIN_STAKE * SHARE / ONE;
-            // The Registry's owner (the timelock in a jurisdiction; the deployer here) sends ATN
-            await registry.transferERC20(await substrate.getAddress(), author.address, slashed);
-            expect(await substrate.balanceOf(treasury)).to.equal(0);
+            await bond.payTreasury(TOKEN);
+            // The Registry's owner (the timelock in a jurisdiction; the deployer here) sends it back
+            await registry.transferERC20(TOKEN, author.address, slashed);
+            expect(await usdc.balanceOf(treasury)).to.equal(0);
         });
 
         it("the DAO designates any bonded tool malware at any time: the whole bond to the treasury, no REP burned", async function () {
@@ -540,7 +657,7 @@ describe("ToolBond", function () {
                 .and.to.not.emit(bond, "AuthorRepBurned");
             let v = await bond.verdicts(DIGEST);
             expect([v.concludedAt, v.malware, v.cleared, v.share, v.repBurned]).to.deep.equal([0n, BY_DAO, false, ONE, 0n]);
-            expect(await substrate.balanceOf(treasury)).to.equal(MIN_STAKE);
+            expect(await treasuryHas()).to.equal(MIN_STAKE);
             expect(await rep.balanceOf(author.address)).to.equal(REP(400));
             expect(await bond.isBonded(DIGEST)).to.equal(false);
 
@@ -574,7 +691,7 @@ describe("ToolBond", function () {
         it("a cleared tool concluding later isn't slashed again", async function () {
             await bond.connect(timelock).designate(DIGEST);
             await bond.connect(timelock).clear(DIGEST);
-            await bond.connect(author).bond(DIGEST, MIN_STAKE); // the author tops up
+            await bond.connect(author).bond(DIGEST, TOKEN, MIN_STAKE); // the author tops up
             await malwareRound();
             await expect(bond.conclude(DIGEST, await anchor(leaf(DIGEST, 8333)), 8333, [])).to.not.emit(bond, "MalwareSlashed");
             expect((await bond.bonds(DIGEST)).stake).to.equal(MIN_STAKE);
@@ -617,14 +734,14 @@ describe("ToolBond", function () {
             [h1, h2, h3] = (await ethers.getSigners()).slice(7, 10);
             await registerAgent(substrate, h1, "0x11", a1);
             await registerAgent(substrate, h2, "0x12", a1);
-            for (const s of [h1, h2, h3]) await fund(s, ATN(200));
+            for (const s of [h1, h2, h3]) await fund(s, USD(200));
         });
 
         it("a revoked agent key can't bond a tool it registered while live", async function () {
             const tool = ethers.id("h1 tool");
             await substrate.connect(h1).registerTool(tool);
             await substrate.connect(a1).revokeAgent(h1.address, "0x");
-            await expect(bond.connect(h1).bond(tool, MIN_STAKE)).to.be.revertedWithCustomError(bond, "NotLiveAgent");
+            await expect(bond.connect(h1).bond(tool, TOKEN, MIN_STAKE)).to.be.revertedWithCustomError(bond, "NotLiveAgent");
             expect(await bond.bondHousehold(tool)).to.equal(ethers.ZeroAddress);
         });
 
@@ -637,7 +754,7 @@ describe("ToolBond", function () {
 
         it("a bounty goes only to a bonded tool, not one that is unbonding", async function () {
             await bond.connect(author).requestUnbond(DIGEST);
-            await expect(bond.connect(a1).addBounty(DIGEST, ATN(50))).to.be.revertedWithCustomError(bond, "NotBonded");
+            await expect(bond.connect(a1).addBounty(DIGEST, USD(50))).to.be.revertedWithCustomError(bond, "NotBonded");
         });
 
         it("an agent's review weighs its owner's REP at the epoch's start", async function () {
@@ -708,7 +825,7 @@ describe("ToolBond", function () {
             await registerAgent(substrate, h4, "0x14", a3);
             const tool = ethers.id("h3 tool");
             await substrate.connect(h3).registerTool(tool);
-            await bond.connect(h3).bond(tool, MIN_STAKE);
+            await bond.connect(h3).bond(tool, TOKEN, MIN_STAKE);
             expect(await bond.bondHousehold(tool)).to.equal(a3.address);
 
             // The author agent moves to an empty wallet and tops up: the liability doesn't move
@@ -719,7 +836,7 @@ describe("ToolBond", function () {
             const sig = await empty.signTypedData(domain, types,
                 { agent: h3.address, parent: ethers.ZeroAddress, nonce: await substrate.bindingNonce(h3.address) });
             await substrate.connect(h3).rotateOwner(empty.address, ethers.ZeroAddress, sig);
-            await bond.connect(h3).bond(tool, ATN(1));
+            await bond.connect(h3).bond(tool, TOKEN, USD(1));
             expect(await bond.bondHousehold(tool)).to.equal(a3.address);
 
             const epoch = await epochWith([

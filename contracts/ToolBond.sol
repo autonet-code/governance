@@ -3,32 +3,20 @@ pragma solidity ^0.8.26;
 
 import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 
-/// @notice The parts of the autonet Substrate a bond needs: tool authorship, the ATN token and the
+/// @notice The parts of the autonet Substrate a bond needs: tool authorship, the value index and the
 ///         anchored epochs.
 interface IToolBondSubstrate {
-    struct Anchor {
-        string epochId;
-        bytes32 epochRoot;
-        bytes32 prevEpochRoot;
-        bytes32 prevAnchorHash;
-        string agentMintCid;
-        bytes32 payloadHash;
-        address submitter;
-        uint256 blockNumber;
-        uint256 timestamp;
-        bytes32 agentMintRoot;
-        uint256 windowBurned;
-        uint256 mintPool;
-        uint256 minted;
-    }
-
     function toolAuthor(bytes32 manifestDigest) external view returns (address);
-    function transferFrom(address from, address to, uint256 amount) external returns (bool);
-    function transfer(address to, uint256 amount) external returns (bool);
-    function payForService(address recipient, uint256 amount, bytes32 requestId) external returns (bool);
+    /// The value of `amount` of `token` at today's index, in 6-decimal units; 0 when the token is not
+    /// in the index or its decimals are outside 6..18
+    function valueOf(address token, uint256 amount) external view returns (uint256);
     function anchorCount() external view returns (uint256);
-    function getAnchor(uint256 index) external view returns (Anchor memory);
+    function anchorTimestamp(uint256 index) external view returns (uint256);
+    function anchorRoot(uint256 index) external view returns (bytes32);
     function deployedAt() external view returns (uint256);
     function getAgentOwner(address agent) external view returns (address);
     function isLive(address agent) external view returns (bool);
@@ -49,12 +37,18 @@ interface IToolBondRegistry {
 }
 
 /// @title ToolBond
-/// @notice ATN bonds behind autonet tools, and REP-weighted reviews that rate them.
+/// @notice Bonds behind autonet tools, and REP-weighted reviews that rate them.
 ///
-///         Every published tool carries its author's ATN bond. A review rates a tool on four fixed
-///         fields, the same in every jurisdiction and all required: correctness (-100..100),
-///         simplicity (0..100), novelty (0..100) and malware (yes or no, NIST SP 800-53 "malicious
-///         code"). It also scores each axis of the jurisdiction's charter (-100..100), each optional:
+///         Every published tool carries its author's bond, in one token of the jurisdiction's value
+///         index (a token with a non-zero `jurisdiction.parity.<token>`), fixed at the first bond. Each
+///         deposit is valued through the Substrate when it arrives, and the bond counts once that value
+///         reaches `minStake` (6-decimal value units). A later parity edit or a token leaving the index
+///         changes nothing for bonds already posted: they keep the value they were posted at.
+///
+///         A review rates a tool on four fixed fields, the same in every jurisdiction and all required:
+///         correctness (-100..100), simplicity (0..100), novelty (0..100) and malware (yes or no, NIST
+///         SP 800-53 "malicious code"). It also scores each axis of the jurisdiction's charter
+///         (-100..100), each optional:
 ///         an unscored axis counts at `jurisdiction.autonet.unscored_axis_bps` of the top score, with
 ///         the review's weight. This contract keeps, per round and per tool, the REP-weighted sum and
 ///         the REP mass of every field and axis; the daemons' close turns them into pay.
@@ -73,31 +67,37 @@ interface IToolBondRegistry {
 ///           round's other reviews (its own weight left out, so a lone reviewer can't be right by
 ///           construction). Each review loses REP x `degradeBps` x (1 - accuracy), reassigned to the
 ///           reviews by REP x accuracy. No REP is created.
-///         - Bounty: ATN anyone adds for a tool's reviewers, apart from the bond. Each round pays out of
-///           it as it finalizes: a review takes bounty x its REP weight / the REP a tool needs to
+///         - Bounty: what anyone adds for a tool's reviewers, in the bond's token, apart from the bond.
+///           Each round pays out of it as it finalizes: a review takes bounty x its REP weight / the REP a tool needs to
 ///           conclude (`jurisdiction.autonet.mint_gate_rep_bps` of the epoch's supply) x its accuracy,
 ///           scaled down together if they'd overspend it, to its household, unless sanctioned. What's
-///           left goes back to the author with the bond.
+///           left when the author withdraws goes to the treasury: others paid it.
 ///
 ///         Malware is judged once per tool, when it concludes: when an anchored close names it, its
 ///         reviewers having reached the conclusion threshold, with the share of its reviewing REP that
 ///         said yes. More than half settles at once: the author's bond loses that share to the treasury
-///         and the bonding household's REP burns that share of `authorSlashBps`. The DAO, by ordinary
-///         proposal, can clear any malware verdict at any time (the REP burned here goes back) or
-///         designate any bonded tool malware (its whole bond to the treasury).
+///         and the bonding household's REP burns that share of `authorSlashBps`. A verdict moves no
+///         token: what the treasury and reviewers are owed is recorded and paid by separate calls
+///         (payTreasury, payOut), so a token that freezes an account never blocks a verdict or a claim.
+///         The DAO, by ordinary proposal, can clear any malware verdict at any time (the REP burned
+///         here goes back) or designate any bonded tool malware (its whole bond to the treasury).
 ///
 ///         A commit declares how many reviews it holds, and a batch never revealed loses that many
 ///         times `degradeBps` of its REP, the most its revealed reviews could have cost, so revealing
 ///         always beats withholding.
-contract ToolBond is Initializable {
+contract ToolBond is Initializable, ReentrancyGuardTransient {
+    using SafeERC20 for IERC20;
+
     enum Stage { None, Open, Finalizing, Done }
 
     struct Bond {
         address author;
-        uint256 stake;
+        uint256 stake;             // in `token`
         uint256 unbondRequestedAt; // 0 when bonded
         uint32 pending;            // rounds on this tool not yet finalized
-        uint256 bounty;            // ATN for the tool's reviewers, paid out as rounds finalize
+        uint256 bounty;            // in `token`, for the tool's reviewers, paid out as rounds finalize
+        address token;             // an index token, fixed at the first bond while the bond holds anything
+        uint256 value;             // the stake's value when posted, 6-decimal units
     }
 
     struct Epoch {
@@ -192,7 +192,7 @@ contract ToolBond is Initializable {
     uint256 public constant DEFAULT_MINT_GATE_BPS = 100;
     string public constant UNSCORED_KEY = "jurisdiction.autonet.unscored_axis_bps";
     uint256 public constant DEFAULT_UNSCORED_BPS = 5000;
-    /// @notice Tags a concluded tool's leaf in an anchor's agentMintRoot: keccak256(bytes.concat(
+    /// @notice Tags a concluded tool's leaf in an anchor's root: keccak256(bytes.concat(
     ///         keccak256(abi.encode(CONCLUDED_TAG, digest, shareBps)))), shareBps the close's share of
     ///         the reviewing REP that said malware. Three words, so it never reads as a mint leaf.
     bytes32 public constant CONCLUDED_TAG = keccak256("autonet.tool_concluded");
@@ -202,7 +202,7 @@ contract ToolBond is Initializable {
     IToolBondRegistry public registry; // the treasury, the charter and review settings
     address public timelock;
 
-    uint256 public minStake;         // ATN base units behind each tool
+    uint256 public minStake;         // value behind each tool, 6-decimal units
     uint256 public revealWindow;     // seconds to reveal after an epoch's anchor
     uint256 public degradeBps;       // REP a fully wrong review, or a withheld one, loses
     uint256 public authorSlashBps;   // REP the author of malware loses (scaled by the share of yes)
@@ -227,12 +227,20 @@ contract ToolBond is Initializable {
     mapping(uint256 => mapping(address => uint256)) public reviewCountOf; // reviews a commit declared
     /// @notice The household that bonded a tool, liable for malware: its author's owner at the first bond
     mapping(bytes32 => address) public bondHousehold;
+    /// @notice Owed and not yet paid, per account and token: reviewers' bounty parts
+    mapping(address => mapping(address => uint256)) public owed;
+    /// @notice Owed to the treasury and not yet paid, per token: slashed stakes and unspent bounties
+    mapping(address => uint256) public treasuryOwed;
 
-    event Bonded(bytes32 indexed digest, address indexed author, uint256 amount, uint256 stake);
+    event Bonded(bytes32 indexed digest, address indexed author, address indexed token, uint256 amount,
+        uint256 stake, uint256 value);
     event UnbondRequested(bytes32 indexed digest, uint256 availableAt);
     event Unbonded(bytes32 indexed digest, address indexed author, uint256 amount, uint256 bounty);
     event BountyAdded(bytes32 indexed digest, address indexed from, uint256 amount, uint256 bounty);
+    /// @notice A reviewer's part of a bounty, now owed to its household (paid by payOut)
     event BountyPaid(bytes32 indexed digest, uint256 indexed epoch, address indexed household, uint256 amount);
+    event PaidOut(address indexed account, address indexed token, uint256 amount);
+    event TreasuryPaid(address indexed token, uint256 amount);
     event EpochStarted(uint256 indexed epoch, bytes32 charterHash, bytes32[] axisIds, uint48 snapshot, uint256 supply,
         uint256 unscoredBps);
     event Committed(uint256 indexed epoch, address indexed agent, uint256 weight);
@@ -268,6 +276,9 @@ contract ToolBond is Initializable {
     error NothingToClaim();
     error BadParams();
     error MalwareSuspected();
+    error NotInIndex();
+    error WrongToken();
+    error ShortReceipt(uint256 expected, uint256 received);
 
     struct Params {
         uint256 minStake;
@@ -299,7 +310,7 @@ contract ToolBond is Initializable {
     /// @notice Whether a tool has a live stake behind it. Unbonded tools leave the network's economy.
     function isBonded(bytes32 digest) public view returns (bool) {
         Bond storage b = bonds[digest];
-        return b.unbondRequestedAt == 0 && b.stake >= minStake && b.stake > 0;
+        return b.unbondRequestedAt == 0 && b.stake > 0 && b.value >= minStake;
     }
 
     /// @notice The epoch taking commits now: the number of anchors so far.
@@ -311,7 +322,7 @@ contract ToolBond is Initializable {
     function revealEnds(uint256 epoch) public view returns (uint256) {
         if (substrate.anchorCount() <= epoch) return 0;
         Epoch storage e = _epochs[epoch];
-        return substrate.getAnchor(epoch).timestamp + (e.started ? e.revealWindow : revealWindow);
+        return substrate.anchorTimestamp(epoch) + (e.started ? e.revealWindow : revealWindow);
     }
 
     function epochInfo(uint256 epoch) external view returns (
@@ -395,22 +406,32 @@ contract ToolBond is Initializable {
 
     // ── Author ───────────────────────────────────────────────────────────────
 
-    /// @notice Stake (or top up) ATN behind a tool. Only its Substrate author can; approve this contract first.
-    ///         Topping up cancels a pending unbond.
-    function bond(bytes32 digest, uint256 amount) external {
+    /// @notice Stake (or top up) `amount` of `token` behind a tool. Only its Substrate author can; approve
+    ///         this contract first. The token must be in the index, and a bond keeps its token while it
+    ///         holds anything. The deposit is valued now and keeps that value. Topping up cancels a
+    ///         pending unbond.
+    function bond(bytes32 digest, address token, uint256 amount) external nonReentrant {
         if (amount == 0) revert ZeroAmount();
         if (substrate.toolAuthor(digest) != msg.sender) revert NotAuthor();
         // A registered agent acts for its household only while live (as in commit): a revoked key can't
         // tie its owner's REP to a tool's malware verdict
         if (substrate.getAgentOwner(msg.sender) != address(0) && !substrate.isLive(msg.sender)) revert NotLiveAgent();
         Bond storage b = bonds[digest];
+        if (b.token != token) {
+            if (b.stake != 0 || b.bounty != 0 || b.pending != 0) revert WrongToken();
+            b.token = token;
+            b.value = 0;
+        }
+        uint256 value = substrate.valueOf(token, amount);
+        if (value == 0) revert NotInIndex();
         b.author = msg.sender;
         // Fixed at the first bond: a later owner rotation and top-up can't move the liability
         if (bondHousehold[digest] == address(0)) bondHousehold[digest] = _household(msg.sender);
         b.stake += amount;
+        b.value += value;
         b.unbondRequestedAt = 0;
-        substrate.transferFrom(msg.sender, address(this), amount);
-        emit Bonded(digest, msg.sender, amount, b.stake);
+        _pullExact(token, amount);
+        emit Bonded(digest, msg.sender, token, amount, b.stake, b.value);
     }
 
     /// @notice Stop vouching for a tool. It stops counting as bonded at once, but stays reviewable: the
@@ -424,7 +445,7 @@ contract ToolBond is Initializable {
         emit UnbondRequested(digest, block.timestamp + unbondDelay);
     }
 
-    function withdraw(bytes32 digest) external {
+    function withdraw(bytes32 digest) external nonReentrant {
         Bond storage b = bonds[digest];
         if (msg.sender != b.author) revert NotAuthor();
         if (b.unbondRequestedAt == 0) revert NotBonded();
@@ -438,28 +459,51 @@ contract ToolBond is Initializable {
         uint256 amount = b.stake;
         uint256 bounty = b.bounty;
         b.stake = 0;
+        b.value = 0;
         b.bounty = 0;
         b.unbondRequestedAt = 0;
-        if (amount > 0) substrate.transfer(msg.sender, amount);
         // Others paid it for reviews: what no round spent goes to the treasury, never the author (who
         // could otherwise unbond to take it back, or after a malware verdict keep it)
-        if (bounty > 0) substrate.transfer(address(registry), bounty);
+        if (bounty > 0) treasuryOwed[b.token] += bounty;
+        if (amount > 0) IERC20(b.token).safeTransfer(msg.sender, amount);
         emit Unbonded(digest, msg.sender, amount, bounty);
     }
 
     // ── Bounty ───────────────────────────────────────────────────────────────
 
-    /// @notice Add ATN to a bonded tool's bounty (approve this contract first). Anyone can. Rounds pay
-    ///         out of it as they finalize; what's left when the author withdraws goes to the treasury.
-    function addBounty(bytes32 digest, uint256 amount) external {
+    /// @notice Add to a bonded tool's bounty, in the bond's token (approve this contract first). Anyone
+    ///         can. Rounds pay out of it as they finalize; what's left when the author withdraws goes to
+    ///         the treasury.
+    function addBounty(bytes32 digest, uint256 amount) external nonReentrant {
         if (amount == 0) revert ZeroAmount();
         // Only behind a live stake: a tool that is unbonding or below the minimum gets no reviews to pay,
         // so the bounty would go back to its author
         if (!isBonded(digest)) revert NotBonded();
         Bond storage b = bonds[digest];
         b.bounty += amount;
-        substrate.transferFrom(msg.sender, address(this), amount);
+        _pullExact(b.token, amount);
         emit BountyAdded(digest, msg.sender, amount, b.bounty);
+    }
+
+    // ── Payments ─────────────────────────────────────────────────────────────
+
+    /// @notice Pay `account` what it is owed in `token` (its bounty parts). Anyone can trigger it; the
+    ///         tokens only go to the account.
+    function payOut(address account, address token) external nonReentrant {
+        uint256 a = owed[account][token];
+        if (a == 0) revert NothingToClaim();
+        owed[account][token] = 0;
+        IERC20(token).safeTransfer(account, a);
+        emit PaidOut(account, token, a);
+    }
+
+    /// @notice Pay the treasury what it is owed in `token`: slashed stakes and unspent bounties. Anyone.
+    function payTreasury(address token) external nonReentrant {
+        uint256 a = treasuryOwed[token];
+        if (a == 0) revert NothingToClaim();
+        treasuryOwed[token] = 0;
+        IERC20(token).safeTransfer(address(registry), a);
+        emit TreasuryPaid(token, a);
     }
 
     // ── Reviews ──────────────────────────────────────────────────────────────
@@ -561,8 +605,8 @@ contract ToolBond is Initializable {
         emit Finalized(digest, epoch, r.repPool);
     }
 
-    /// @notice A review's settlement: its share of the slashed REP, and its part of the bounty (to its
-    ///         household). Anyone can claim it for the reviewer.
+    /// @notice A review's settlement: its share of the slashed REP, and its part of the bounty (owed to
+    ///         its household, paid by payOut). Anyone can claim it for the reviewer.
     function claim(bytes32 digest, uint256 epoch, address reviewer) external {
         Round storage r = _rounds[digest][epoch];
         if (r.stage != Stage.Done) revert WrongStage();
@@ -580,7 +624,7 @@ contract ToolBond is Initializable {
                 uint256 part = r.bountyPool * won / r.bountyWin;
                 if (part > 0) {
                     address household = householdOf(epoch, reviewer);
-                    substrate.transfer(household, part);
+                    owed[household][bonds[digest].token] += part;
                     emit BountyPaid(digest, epoch, household, part);
                 }
             }
@@ -591,7 +635,7 @@ contract ToolBond is Initializable {
 
     // ── Malware verdict ──────────────────────────────────────────────────────
 
-    /// @notice Record that a tool concluded, from its leaf in an anchored close's agentMintRoot, with
+    /// @notice Record that a tool concluded, from its leaf in an anchored close's root, with
     ///         the close's share of the reviewing REP that said malware. Anyone can, once per tool. More
     ///         than half settles at once: the bond loses that share to the treasury and the bonding
     ///         household's REP burns that share of authorSlashBps. Once the DAO has designated the tool
@@ -607,7 +651,7 @@ contract ToolBond is Initializable {
             bytes32 p = proof[i];
             node = node < p ? keccak256(abi.encode(node, p)) : keccak256(abi.encode(p, node));
         }
-        if (node != substrate.getAnchor(anchorIndex).agentMintRoot) revert BadProof();
+        if (node != substrate.anchorRoot(anchorIndex)) revert BadProof();
 
         v.concludedAt = uint48(block.timestamp);
         if (v.malware == NONE) {
@@ -652,13 +696,15 @@ contract ToolBond is Initializable {
 
     // ── Internals ────────────────────────────────────────────────────────────
 
-    /// @dev The bond loses the verdict's share to the treasury; with burnRep, the bonding household's
-    ///      REP burns that share of authorSlashBps
+    /// @dev The bond loses the verdict's share (and as much of its value) to the treasury, recorded as
+    ///      owed so no token moves here; with burnRep, the bonding household's REP burns that share of
+    ///      authorSlashBps
     function _slash(bytes32 digest, Verdict storage v, bool burnRep) private {
         Bond storage b = bonds[digest];
         uint256 slashed = b.stake * v.share / 1e18;
         b.stake -= slashed;
-        if (slashed > 0) substrate.transfer(address(registry), slashed);
+        b.value -= b.value * v.share / 1e18;
+        if (slashed > 0) treasuryOwed[b.token] += slashed;
         uint256 burned;
         if (burnRep) {
             address liable = bondHousehold[digest];
@@ -673,7 +719,7 @@ contract ToolBond is Initializable {
     }
 
     function _startEpoch(uint256 epoch, Epoch storage e) private {
-        uint256 snapshot = epoch == 0 ? substrate.deployedAt() : substrate.getAnchor(epoch - 1).timestamp;
+        uint256 snapshot = epoch == 0 ? substrate.deployedAt() : substrate.anchorTimestamp(epoch - 1);
         if (snapshot >= block.timestamp) revert TooEarly();
         e.started = true;
         e.snapshot = uint48(snapshot);
@@ -790,6 +836,15 @@ contract ToolBond is Initializable {
         if (i == MALWARE) return int256(uint256(v.malware)) * 10000;
         int8 s = int8(uint8(v.scores[i - FIELDS]));
         return s == NO_SCORE ? int256(unscoredBps) : int256(s) * 100;
+    }
+
+    /// @dev Takes exactly `amount` of `token` from the caller: a token that delivers less (a cut on
+    ///      transfer) is refused.
+    function _pullExact(address token, uint256 amount) private {
+        uint256 before = IERC20(token).balanceOf(address(this));
+        IERC20(token).safeTransferFrom(msg.sender, address(this), amount);
+        uint256 received = IERC20(token).balanceOf(address(this)) - before;
+        if (received != amount) revert ShortReceipt(amount, received);
     }
 
     /// @dev An address's household: its owner wallet when it is a bound Substrate agent, else itself.

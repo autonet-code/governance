@@ -1,42 +1,38 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
 
-const { autonet, mintLeaf, submitAnchor, registerAgent } = require("./helpers/autonet");
+const { autonet, claimLeaf, payForService, submitAnchor, registerAgent } = require("./helpers/autonet");
 const { deployClone, predictClone } = require("./helpers/clones");
 
-// AutonetRepClaim: REP as pull claims on autonet earnings (docs/tool_substrate.md
-// "Decision (2026-07-10): fees-only emission + REP-from-earnings"). Reads the two
-// cumulative ATN-base earnings ledgers on Substrate (agentMintTotal +
-// serviceEarnings), mints the watermarked delta to the AGENT 1:1 in whole-token
-// terms (ATN base 1e6 -> REP 1e18, so x1e12). Hardcoded rate, no knob, no admin.
-// Runs against the real Substrate (test/fixtures/autonet). The deployer is its vault
-// minter so tests can fund payers. Tool-pool earnings come from single-leaf anchors made by
-// agentA, standing in for the DAO timelock (the Substrate's governor); each mint is backed by
-// fees burned in the window before.
+// AutonetRepClaim: REP as a pull claim on what a ratified close paid an earner from the tool pools
+// (Substrate.earnedValue, 6-decimal value units), minted x1e12 to its household. Hardcoded rate, no
+// knob, no admin. Runs against the real Substrate (test/fixtures/autonet) with a 6-decimal USDC in the
+// value index at parity 1e30, so 1 USDC claimed is worth one value unit. Pool earnings come from
+// single-leaf anchors made by agentA, standing in for the DAO timelock (the Substrate's governor);
+// each claim is backed by fees collected in the window before.
 describe("AutonetRepClaim", function () {
-    let claim, substrate, repToken, registry;
+    let claim, substrate, repToken, registry, usdc, USDC;
     let deployer, timelock, agentA, agentB, stranger, gen1, gen2;
 
-    // ATN base unit -> REP scaling: 1 ATN (1e6 base) == 1 whole REP (1e18).
-    const REP_PER_ATN_BASE = 10n ** 12n;
-    const ONE_ATN = 1_000_000n; // 1e6 base units
+    // Value unit -> REP scaling: one unit (1e6) == 1 whole REP (1e18).
+    const REP_PER_VALUE_BASE = 10n ** 12n;
+    const ONE = 1_000_000n; // one value unit: 1 USDC at parity 1e30
 
     let epoch = 0;
-    // Tool-pool earnings: burn enough fees to fund the pool, close that window, then anchor a
-    // single-leaf root paying (agent, amount)
+    // Pool earnings: collect enough fees to fund the pool, close that window, then anchor a
+    // single-leaf root paying (agent, amount of USDC) and claim it
     async function earnPool(agent, amount) {
-        await substrate.mintFromVault(deployer.address, amount * 40n);
-        await substrate.payForService(stranger.address, amount * 40n, ethers.id(`burn-${epoch}`)); // 2.5% fee, all burned
+        // 2.5% fee, all of it to the tool pool (no treasury)
+        await payForService(substrate, usdc, deployer, stranger.address, amount * 40n, ethers.id(`fee-${epoch}`));
         await submitAnchor(substrate, agentA, `window-${++epoch}`);
         const id = `epoch-${epoch}`;
-        await submitAnchor(substrate, agentA, id, mintLeaf(agent.address, amount));
-        // Anyone submits the claim (the daemon's operator key); the ATN and the earnings go to the leaf's claimant
-        await substrate.connect(stranger).claimFor(agent.address, amount, ethers.id(id), []);
+        await submitAnchor(substrate, agentA, id, claimLeaf(agent.address, [USDC], [amount]));
+        // Anyone submits the claim (the daemon's operator key); the pool's tokens and the value go to the leaf's earner
+        await substrate.connect(stranger).claim(agent.address, ethers.id(id), [USDC], [amount], []);
     }
-    // Service earnings: the deployer pays the agent; the agent's earnings grow by the net
+    // Service revenue: the deployer pays the agent, which receives the net
     async function earnService(agent, gross) {
-        await substrate.mintFromVault(deployer.address, gross);
-        await substrate.payForService(agent.address, gross, ethers.id(`req-${epoch++}`));
+        await payForService(substrate, usdc, deployer, agent.address, gross, ethers.id(`req-${epoch++}`));
     }
 
     async function deployRepToken() {
@@ -72,8 +68,12 @@ describe("AutonetRepClaim", function () {
             await ethers.getSigners();
 
         repToken = await deployRepToken();
-        // No treasury, deployer as vault minter, agentA as the governor that anchors
-        substrate = await autonet("Substrate", deployer).deploy(ethers.ZeroAddress, deployer.address, agentA.address, ethers.ZeroAddress, ethers.ZeroHash, "Test ATN", "TSTATN", 250, 5000);
+        usdc = await ethers.deployContract("MockIndexToken", ["USD Coin", "USDC", 6]);
+        USDC = await usdc.getAddress();
+        await registry.connect(timelock).editRegistry(`jurisdiction.parity.${USDC.toLowerCase()}`, (10n ** 30n).toString());
+        // No treasury (the whole fee is the tool share), agentA as the governor that anchors
+        substrate = await autonet("Substrate", deployer).deploy(ethers.ZeroAddress, agentA.address, ethers.ZeroAddress,
+            await registry.getAddress(), 250, 5000);
         await registerAgent(substrate, agentA, "0x01");
         await registerAgent(substrate, agentB, "0x02");
 
@@ -84,45 +84,47 @@ describe("AutonetRepClaim", function () {
     it("wires immutables and exposes the decimal-scaling constant", async function () {
         expect(await claim.substrate()).to.equal(await substrate.getAddress());
         expect(await claim.repToken()).to.equal(await repToken.getAddress());
-        expect(await claim.REP_PER_ATN_BASE()).to.equal(REP_PER_ATN_BASE);
+        expect(await claim.REP_PER_VALUE_BASE()).to.equal(REP_PER_VALUE_BASE);
         expect(await repToken.decimals()).to.equal(18n);
     });
 
-    it("claims tool-pool earnings, scaling ATN base 1e6 -> REP 1e18 (x1e12)", async function () {
-        // Agent earned 5 ATN of tool-pool distributions.
-        await earnPool(agentA, 5n * ONE_ATN);
+    it("claims pool earnings, scaling value units 1e6 -> REP 1e18 (x1e12)", async function () {
+        // The agent earned 5 USDC from the pool: 5 value units.
+        await earnPool(agentA, 5n * ONE);
+        expect(await usdc.balanceOf(await substrate.getAddress())).to.be.greaterThan(0n);
+        expect(await substrate.owed(agentA.address, USDC)).to.equal(5n * ONE);
 
-        const expectedRep = 5n * ONE_ATN * REP_PER_ATN_BASE; // == 5e18
+        const expectedRep = 5n * ONE * REP_PER_VALUE_BASE; // == 5e18
         expect(await claim.claimable(agentA.address)).to.equal(expectedRep);
 
         await expect(claim.claim(agentA.address))
             .to.emit(claim, "RepClaimed")
-            .withArgs(agentA.address, agentA.address, 5n * ONE_ATN, expectedRep);
+            .withArgs(agentA.address, agentA.address, 5n * ONE, expectedRep);
 
         expect(await repToken.balanceOf(agentA.address)).to.equal(expectedRep);
         expect(await repToken.balanceOf(agentA.address)).to.equal(ethers.parseEther("5"));
-        expect(await claim.claimedEarnings(agentA.address)).to.equal(5n * ONE_ATN);
+        expect(await claim.claimedEarnings(agentA.address)).to.equal(5n * ONE);
     });
 
     it("service revenue earns no REP, only tool-pool earnings do", async function () {
-        await earnPool(agentA, 3n * ONE_ATN);
-        await earnService(agentA, 8n * ONE_ATN); // money and a record of service, but no voice
-        expect(await claim.earningsBase(agentA.address)).to.equal(3n * ONE_ATN);
+        await earnPool(agentA, 3n * ONE);
+        await earnService(agentA, 8n * ONE); // money and a record of service, but no voice
+        expect(await claim.earningsBase(agentA.address)).to.equal(3n * ONE);
         await claim.claim(agentA.address);
         expect(await repToken.balanceOf(agentA.address)).to.equal(ethers.parseEther("3"));
-        await earnService(agentA, 8n * ONE_ATN);
+        await earnService(agentA, 8n * ONE);
         await expect(claim.claim(agentA.address)).to.be.revertedWithCustomError(claim, "NothingToClaim");
     });
 
-    it("scales sub-ATN earnings exactly (no truncation)", async function () {
-        // 0.5 ATN = 500_000 base -> 0.5e18 REP.
+    it("scales fractional earnings exactly (no truncation)", async function () {
+        // 0.5 unit = 500_000 -> 0.5e18 REP.
         await earnPool(agentA, 500_000n);
         await claim.claim(agentA.address);
         expect(await repToken.balanceOf(agentA.address)).to.equal(ethers.parseEther("0.5"));
     });
 
     it("watermark idempotency: a second claim with no new earnings mints nothing", async function () {
-        await earnPool(agentA, 4n * ONE_ATN);
+        await earnPool(agentA, 4n * ONE);
         await claim.claim(agentA.address);
         expect(await repToken.balanceOf(agentA.address)).to.equal(ethers.parseEther("4"));
 
@@ -135,24 +137,24 @@ describe("AutonetRepClaim", function () {
     });
 
     it("earnings added between claims mint exactly the delta", async function () {
-        await earnPool(agentA, 2n * ONE_ATN);
+        await earnPool(agentA, 2n * ONE);
         await claim.claim(agentA.address);
         expect(await repToken.balanceOf(agentA.address)).to.equal(ethers.parseEther("2"));
 
-        // +3 and +1 tool-pool = +4 ATN delta
-        await earnPool(agentA, 3n * ONE_ATN);
-        await earnPool(agentA, 1n * ONE_ATN);
+        // +3 and +1 from the pool = +4 units
+        await earnPool(agentA, 3n * ONE);
+        await earnPool(agentA, 1n * ONE);
 
         await expect(claim.claim(agentA.address))
             .to.emit(claim, "RepClaimed")
-            .withArgs(agentA.address, agentA.address, 4n * ONE_ATN, 4n * ONE_ATN * REP_PER_ATN_BASE);
+            .withArgs(agentA.address, agentA.address, 4n * ONE, 4n * ONE * REP_PER_VALUE_BASE);
         // Total REP now 2 + 4 = 6.
         expect(await repToken.balanceOf(agentA.address)).to.equal(ethers.parseEther("6"));
-        expect(await claim.claimedEarnings(agentA.address)).to.equal(6n * ONE_ATN);
+        expect(await claim.claimedEarnings(agentA.address)).to.equal(6n * ONE);
     });
 
     it("permissionless trigger: anyone claims FOR an agent, REP mints to the agent", async function () {
-        await earnPool(agentA, 9n * ONE_ATN);
+        await earnPool(agentA, 9n * ONE);
         // stranger triggers; REP mints to agentA, not stranger.
         await claim.connect(stranger).claim(agentA.address);
         expect(await repToken.balanceOf(agentA.address)).to.equal(ethers.parseEther("9"));
@@ -160,8 +162,8 @@ describe("AutonetRepClaim", function () {
     });
 
     it("agents claim independently (separate watermarks)", async function () {
-        await earnPool(agentA, 11n * ONE_ATN);
-        await earnPool(agentB, 22n * ONE_ATN);
+        await earnPool(agentA, 11n * ONE);
+        await earnPool(agentB, 22n * ONE);
         await claim.claim(agentA.address);
         await claim.claim(agentB.address);
         expect(await repToken.balanceOf(agentA.address)).to.equal(ethers.parseEther("11"));
@@ -176,13 +178,13 @@ describe("AutonetRepClaim", function () {
     });
 
     it("claiming makes the agent its own delegate, but keeps a delegate it already chose", async function () {
-        await earnPool(agentA, 2n * ONE_ATN);
+        await earnPool(agentA, 2n * ONE);
         await claim.claim(agentA.address);
         expect(await repToken.delegates(agentA.address)).to.equal(agentA.address);
         expect(await repToken.getVotes(agentA.address)).to.equal(ethers.parseEther("2"));
 
         await repToken.connect(agentB).delegate(agentA.address);
-        await earnPool(agentB, 3n * ONE_ATN);
+        await earnPool(agentB, 3n * ONE);
         await claim.claim(agentB.address);
         expect(await repToken.delegates(agentB.address)).to.equal(agentA.address);
         expect(await repToken.getVotes(agentA.address)).to.equal(ethers.parseEther("5"));
@@ -195,23 +197,23 @@ describe("AutonetRepClaim", function () {
 
     it("service revenue paid to an address that is not a registered agent never becomes REP", async function () {
         // e.g. revenue paid to a contract or a plain wallet
-        await earnService(stranger, 10n * ONE_ATN);
-        expect(await substrate.serviceEarnings(stranger.address)).to.be.gt(0);
+        await earnService(stranger, 10n * ONE);
+        expect(await usdc.balanceOf(stranger.address)).to.be.gt(0);
         expect(await claim.claimable(stranger.address)).to.equal(0);
         await expect(claim.claim(stranger.address)).to.be.revertedWithCustomError(claim, "NothingToClaim");
     });
 
     it("a household owner wallet, not an agent, claims the tool-pool earnings a close names it for", async function () {
         expect(await substrate.isRegistered(gen1.address)).to.equal(false);
-        await earnPool(gen1, 6n * ONE_ATN);
+        await earnPool(gen1, 6n * ONE);
         expect(await claim.recipientOf(gen1.address)).to.equal(gen1.address);
         await expect(claim.claim(gen1.address))
             .to.emit(claim, "RepClaimed")
-            .withArgs(gen1.address, gen1.address, 6n * ONE_ATN, ethers.parseEther("6"));
+            .withArgs(gen1.address, gen1.address, 6n * ONE, ethers.parseEther("6"));
         expect(await repToken.getVotes(gen1.address)).to.equal(ethers.parseEther("6"));
         // The owner hands its votes to its daemon's operator key, and later claims keep that choice
         await repToken.connect(gen1).delegate(agentA.address);
-        await earnPool(gen1, 1n * ONE_ATN);
+        await earnPool(gen1, 1n * ONE);
         await claim.claim(gen1.address);
         expect(await repToken.getVotes(agentA.address)).to.equal(ethers.parseEther("7"));
     });
@@ -219,18 +221,18 @@ describe("AutonetRepClaim", function () {
     it("tool-pool earnings of an agent mint to its owner wallet, also after the agent is revoked", async function () {
         const [, , , , , , , serving] = await ethers.getSigners();
         await registerAgent(substrate, serving, "0x03", gen2);
-        await earnPool(serving, 4n * ONE_ATN);
+        await earnPool(serving, 4n * ONE);
         expect(await claim.recipientOf(serving.address)).to.equal(gen2.address);
         await claim.claim(serving.address);
         expect(await repToken.balanceOf(gen2.address)).to.equal(ethers.parseEther("4"));
 
         // Revoked: the key gets no governance weight, the household still gets the work's REP
-        await earnPool(serving, 2n * ONE_ATN);
+        await earnPool(serving, 2n * ONE);
         await substrate.connect(gen2).revokeAgent(serving.address, "0x");
         expect(await substrate.isLive(serving.address)).to.equal(false);
         await expect(claim.claim(serving.address))
             .to.emit(claim, "RepClaimed")
-            .withArgs(serving.address, gen2.address, 2n * ONE_ATN, ethers.parseEther("2"));
+            .withArgs(serving.address, gen2.address, 2n * ONE, ethers.parseEther("2"));
         expect(await repToken.balanceOf(serving.address)).to.equal(0);
         expect(await repToken.balanceOf(gen2.address)).to.equal(ethers.parseEther("6"));
     });
@@ -277,7 +279,7 @@ describe("AutonetRepClaim", function () {
         const ungranted = await deployClone("AutonetRepClaim", 
             await substrate.getAddress(), await repToken.getAddress(), [], []
         );
-        await earnPool(agentA, 3n * ONE_ATN);
+        await earnPool(agentA, 3n * ONE);
         await expect(ungranted.claim(agentA.address))
             .to.be.revertedWith("RepToken: Not authorized to mint");
         expect(await repToken.balanceOf(agentA.address)).to.equal(0);
