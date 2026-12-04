@@ -40,7 +40,8 @@ async function main() {
   await applyFees(ethers, deployer); // PRIORITY_FEE_GWEI, MAX_FEE_GWEI (scripts/lib/fees.js)
   const net = await ethers.provider.getNetwork();
   const NAMES = { 1: "Ethereum", 137: "Polygon", 42161: "Arbitrum", 42793: "Etherlink",
-                  127823: "Etherlink-Shadownet", 84532: "Base-Sepolia", 11155111: "Sepolia", 31337: "localhost" };
+                  127823: "Etherlink-Shadownet", 84532: "Base-Sepolia", 11155111: "Sepolia", 296: "Hedera-Testnet",
+                  31337: "localhost" };
   const MAINNETS = [1n, 137n, 42161n, 42793n];
   const local = net.chainId === 31337n;
   const netName = NAMES[Number(net.chainId)];

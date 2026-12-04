@@ -1,6 +1,6 @@
 require("@nomicfoundation/hardhat-toolbox");
 
-const { INFURA_API_KEY, INFURA_KEY, SEPOLIA_PRIVATE_KEY, PRIVATE_KEY, MAINNET_PRIVATE_KEY, ETHERSCAN_API_KEY } = require("./config");
+const { INFURA_API_KEY, INFURA_KEY, SEPOLIA_PRIVATE_KEY, PRIVATE_KEY, MAINNET_PRIVATE_KEY, HEDERA_TESTNET_PRIVATE_KEY, ETHERSCAN_API_KEY } = require("./config");
 // The Infura project key: INFURA_KEY, or the older INFURA_API_KEY when it is a real one
 const INFURA = INFURA_KEY || (INFURA_API_KEY && INFURA_API_KEY !== "dummy" ? INFURA_API_KEY : "");
 
@@ -86,6 +86,14 @@ module.exports = {
       url: `https://node.mainnet.etherlink.com`,
       chainId: 42793,
       accounts: [`0x${PRIVATE_KEY}`],
+    },
+    // Hedera testnet (Hedera build, branch hedera). HEDERA_RPC overrides the RPC (hashio rate-limits;
+    // https://296.rpc.thirdweb.com is the alternative). No mempool: one transaction at a time.
+    hedera: {
+      url: process.env.HEDERA_RPC || "https://testnet.hashio.io/api",
+      chainId: 296,
+      accounts: HEDERA_TESTNET_PRIVATE_KEY ? [`0x${HEDERA_TESTNET_PRIVATE_KEY}`] : [],
+      timeout: 600000,
     },
     baseSepolia: {
       url: `https://sepolia.base.org`,

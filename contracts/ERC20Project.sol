@@ -4,9 +4,12 @@ pragma solidity ^0.8.0;
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "./ProjectBase.sol";
+import {HederaTokenAssociation} from "./hedera/HederaTokenAssociation.sol";
 
 /// A project paid in one ERC20 token. The rules are in ProjectBase.
-contract ERC20Project is ProjectBase {
+/// Hedera build: a project paid in an HTS token associates itself with it at initialize, best effort (on
+/// other chains the call fails and is ignored); associateToken retries it.
+contract ERC20Project is ProjectBase, HederaTokenAssociation {
     using SafeERC20 for IERC20;
 
     IERC20 public token;
@@ -31,6 +34,9 @@ contract ERC20Project is ProjectBase {
         uint _duration
     ) public initializer {
         token = IERC20(_tokenAddress);
+        // HIP-719 associate(), so the project can receive an HTS token; any failure is ignored
+        (bool ok, ) = _tokenAddress.call(abi.encodeWithSignature("associate()"));
+        ok;
         _initProject(_economy, _name, _author, _contractor, _arbiter, _termsHash, _repo, _duration);
     }
 

@@ -6,6 +6,7 @@ import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Ini
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
+import {HederaTokenAssociation} from "./hedera/HederaTokenAssociation.sol";
 
 /// @notice The parts of the autonet Substrate a bond needs: tool authorship, the value index and the
 ///         anchored epochs.
@@ -88,7 +89,7 @@ interface IToolBondRegistry {
 ///         A commit declares how many reviews it holds, and a batch never revealed loses that many
 ///         times `degradeBps` of its REP, the most its revealed reviews could have cost, so revealing
 ///         always beats withholding.
-contract ToolBond is Initializable, ReentrancyGuardTransient {
+contract ToolBond is Initializable, ReentrancyGuardTransient, HederaTokenAssociation {
     using SafeERC20 for IERC20;
 
     enum Stage { None, Open, Finalizing, Done }

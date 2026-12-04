@@ -1,6 +1,7 @@
 {
   "repo": "autonet-code/node",
-  "commit": "11108aba3faa9bc0169ba66dd9a103a153be2e06",
+  "commit": "60ff48f0afcefcdb25cd853d004321150fb71bd8",
   "contractsDirty": false,
-  "syncedAt": "2026-11-26T17:44:55.630Z"
+  "syncedAt": "2026-12-04T16:56:46.617Z",
+  "branch": "hedera"
 }

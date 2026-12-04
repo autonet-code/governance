@@ -23,6 +23,9 @@ const CHAINS = {
              nativeCurrency: "ETH", symbol: "ETH", blockExplorer: "https://sepolia.basescan.org" },
     11155111: { name: "Sepolia", rpc: "https://ethereum-sepolia-rpc.publicnode.com",
                 nativeCurrency: "ETH", symbol: "ETH", blockExplorer: "https://sepolia.etherscan.io" },
+    // Hedera build (branch hedera); native value is HBAR
+    296: { name: "Hedera-Testnet", rpc: "https://testnet.hashio.io/api",
+           nativeCurrency: "HBAR", symbol: "HBAR", blockExplorer: "https://hashscan.io/testnet", testnet: true },
     1: { name: "Ethereum", rpc: "https://ethereum-rpc.publicnode.com",
          nativeCurrency: "ETH", symbol: "ETH", blockExplorer: "https://etherscan.io" },
     // blockHeadroom: the werule indexer reads Polygon's events 30 blocks (about a minute) behind the head,
@@ -72,6 +75,8 @@ function writeNetworkFile({ chainId, hardhatUrl, fromBlock, fields }) {
         symbol: cur.symbol || c.symbol,
         blockExplorer: cur.blockExplorer || c.blockExplorer,
         ...(c.blockHeadroom ? { blockHeadroom: cur.blockHeadroom || c.blockHeadroom } : {}),
+        // werule labels the network "(testnet)" (chains it does not know as one)
+        ...(c.testnet ? { testnet: true } : {}),
         ...fields,
     };
     if (fromBlock !== undefined) out.fromBlock = Number(fromBlock);

@@ -9,10 +9,13 @@ import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import "@openzeppelin/contracts/utils/Strings.sol";
 import {IJurisdictionData} from "./IJurisdictionData.sol"; // <-- ADDED IMPORT
+import {HederaTokenAssociation} from "./hedera/HederaTokenAssociation.sol";
 
 /// Deployed once as an implementation; every DAO gets a clone (EIP-1167) initialized by the
 /// JurisdictionFactory in the same transaction. ReentrancyGuard works from a clone's zero state.
-contract Registry is IERC721Receiver, ReentrancyGuard, Initializable {
+/// Hedera build: the treasury associates itself with an HTS token at anyone's call (HederaTokenAssociation),
+/// since it receives slashed stakes and the treasury share in the index tokens.
+contract Registry is IERC721Receiver, ReentrancyGuard, Initializable, HederaTokenAssociation {
     using SafeERC20 for IERC20;
 
     mapping (string => string) private reg;
