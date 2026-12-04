@@ -30,6 +30,7 @@
  *
  * Environment (all optional):
  *   JURISDICTION_NAME ("Autonet") TOKEN_SYMBOL ("AREP"): the jurisdiction's name and its REP token's symbol
+ *   DESCRIPTION (""): the description in NewDaoCreated (later changes: the Registry key "description", by proposal)
  *   VOTING_DELAY_SECS (60) VOTING_PERIOD_SECS (604800): whole minutes. TIMELOCK_DELAY_SECS (60).
  *     Test networks: 0 / 120 / 0.
  *   PARITY_TOKENS=0x..,0x..  PARITY_VALUES=<decimal>,<decimal>: the value index, the tokens services
@@ -122,7 +123,7 @@ async function main() {
 
   // 1. Core
   const params = {
-    name: JURISDICTION_NAME, symbol: TOKEN_SYMBOL, description: "",
+    name: JURISDICTION_NAME, symbol: TOKEN_SYMBOL, description: env("DESCRIPTION", ""),
     initialMembers: env("MEMBERS", deployer.address).split(",").map((a) => a.trim()),
     initialAmounts: env("AMOUNTS", ethers.parseEther("1000").toString()).split(",").map((a) => BigInt(a.trim())),
     votingDelay: minutes("VOTING_DELAY_SECS", 60), votingPeriod: minutes("VOTING_PERIOD_SECS", 604800),
