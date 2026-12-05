@@ -26,6 +26,8 @@ const CHAINS = {
     // Hedera build (branch hedera); native value is HBAR
     296: { name: "Hedera-Testnet", rpc: "https://testnet.hashio.io/api",
            nativeCurrency: "HBAR", symbol: "HBAR", blockExplorer: "https://hashscan.io/testnet", testnet: true },
+    295: { name: "Hedera", rpc: "https://mainnet.hashio.io/api",
+           nativeCurrency: "HBAR", symbol: "HBAR", blockExplorer: "https://hashscan.io/mainnet" },
     1: { name: "Ethereum", rpc: "https://ethereum-rpc.publicnode.com",
          nativeCurrency: "ETH", symbol: "ETH", blockExplorer: "https://etherscan.io" },
     // blockHeadroom: the werule indexer reads Polygon's events 30 blocks (about a minute) behind the head,

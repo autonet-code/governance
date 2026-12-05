@@ -185,7 +185,12 @@ async function deployJurisdictionSuite(ethers, signer, { log = () => {}, curator
         const repo = await deploy(`${name}.repo`, "ModuleRepo", name, signer.address);
         const setup = await s.setups[name].getAddress();
         if (!(await repo.isPublished(setup))) {
-            await (await repo.createVersion(1, setup, dataUri(metadata(name, "build")), dataUri(metadata(name, "release")))).wait();
+            const build = dataUri(metadata(name, "build")), release = dataUri(metadata(name, "release"));
+            // Hedera mainnet's relay fails to estimate this call (FAIL_INVALID); HEDERA_VERSION_GAS=1 passes a
+            // limit from the metadata size (about 1,400 gas a byte there: economy's 4.5 KB took 6.0-6.5M)
+            const opts = process.env.HEDERA_VERSION_GAS === "1"
+                ? { gasLimit: (build.length + release.length) * 1450 + 400000 } : {};
+            await (await repo.createVersion(1, setup, build, release, opts)).wait();
             log(`  ${name}: version 1.1 published`);
         }
         if ((await s.catalog.repoOf(name)) !== await repo.getAddress()) await (await s.catalog.register(await repo.getAddress())).wait();

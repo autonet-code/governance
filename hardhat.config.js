@@ -95,6 +95,13 @@ module.exports = {
       accounts: HEDERA_TESTNET_PRIVATE_KEY ? [`0x${HEDERA_TESTNET_PRIVATE_KEY}`] : [],
       timeout: 600000,
     },
+    // Hedera mainnet (Hedera build, branch hedera), deployed by the mainnet deployer (the curator)
+    hederaMainnet: {
+      url: process.env.HEDERA_RPC || "https://mainnet.hashio.io/api",
+      chainId: 295,
+      accounts: MAINNET_PRIVATE_KEY ? [`0x${MAINNET_PRIVATE_KEY}`] : [],
+      timeout: 600000,
+    },
     baseSepolia: {
       url: `https://sepolia.base.org`,
       chainId: 84532,
