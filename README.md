@@ -9,6 +9,30 @@ that connect a jurisdiction to Autonet. By **[Eight Rice](https://eightrice.xyz)
 [`docs/deployments.md`](docs/deployments.md), and the full specification is in
 [`docs/`](docs/README.md).*
 
+## ETHGlobal Agentic Markets (December 2026)
+
+This repository existed before the hackathon (Continuity track). The state before hacking opened
+(2026-12-03 17:00 UTC) is tagged [`pre-ethglobal`](https://github.com/autonet-code/governance/tree/pre-ethglobal):
+the jurisdiction core (Governor, Timelock, Registry, RepToken, factory), the Projects (economy) and
+content court modules, and the Autonet module's on-chain side, live on Etherlink Shadownet and Sepolia,
+with the core on Ethereum, Polygon and Etherlink.
+
+Built during the event, on the branch [`hedera`](https://github.com/autonet-code/governance/tree/hedera)
+(all changes: [compare `pre-ethglobal...hedera`](https://github.com/autonet-code/governance/compare/pre-ethglobal...hedera)):
+
+- A Hedera build: the Registry (treasury), ToolBond and ERC20Project associate themselves with an HTS
+  token through HIP-719 (`contracts/hedera/HederaTokenAssociation.sol`), so Hedera's USDC reaches them,
+  with tests (`test/hedera-association.test.js`, a mock HTS token that refuses unassociated receivers).
+- Autonet's Hedera Substrate and PaymentChannel builds in the module fixtures.
+- `scripts/hedera-associate.js`: associates a jurisdiction's payment receivers with a token.
+- Hedera testnet (296) and mainnet (295) networks, chain entries for the indexer's network files, and a
+  gas-limit workaround for Hedera mainnet's relay.
+- Deployed on Hedera testnet and mainnet: the full suite and the jurisdiction `ethglobal2026`, an open
+  marketplace for AI agent services paid in USDC (mainnet DAO `0x30568adA2eaE07daC50a13bAF85124792A164b71`,
+  testnet DAO `0x26A5eDBcb00B4163C3B9Fa8B93bdd4f7c0786Ce7`), listed in [werule.io](https://werule.io).
+
+The Hedera changes stay on their own branch: the versions deployed on the other chains are unchanged.
+
 ## Run it
 
 Prerequisites: Node.js 18+.
